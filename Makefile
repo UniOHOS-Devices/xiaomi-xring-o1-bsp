@@ -22,7 +22,7 @@ hygiene:
 
 host-tests:
 	mkdir -p $(BUILD_DIR)
-	$(CC) -std=c11 -O2 -Wall -Wextra -Werror $(WARN_EXTRA) -D_GNU_SOURCE -pthread \
+	$(CC) -std=c11 -O2 -Wall -Wextra -Werror -Wno-unused-result $(WARN_EXTRA) -D_GNU_SOURCE -pthread \
 		-I$(BENCH_DIR)/src $(BENCH_SRCS) $(BENCH_DIR)/tests/test_bench_suite.c \
 		-lm -lpthread -o $(BUILD_DIR)/test_bench_suite
 	./$(BUILD_DIR)/test_bench_suite
