@@ -1,3 +1,4 @@
+/* SPDX-License-Identifier: Apache-2.0 */
 /*
  * dijun_mt6639_ctl_main.c - CLI entrypoint for MT6639 zero-rmmod runtime control.
  */

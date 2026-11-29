@@ -1,3 +1,4 @@
+/* SPDX-License-Identifier: Apache-2.0 */
 /* ============================================================================
  * dijun_vpu_codec_vdi.c - Pure OHOS Musl VPU Bridge v1/v2 Client + CB1 Helpers
  *

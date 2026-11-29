@@ -1,3 +1,4 @@
+/* SPDX-License-Identifier: Apache-2.0 */
 #ifndef DIJUN_HALD8_COLOR_SESSION_ARBITER_H
 #define DIJUN_HALD8_COLOR_SESSION_ARBITER_H
 

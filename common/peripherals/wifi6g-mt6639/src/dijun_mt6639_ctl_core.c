@@ -1,3 +1,4 @@
+/* SPDX-License-Identifier: Apache-2.0 */
 /*
  * dijun_mt6639_ctl_core.c - Core ioctl(0x89F1) + nl80211 engine for MT6639 on dijun.
  *

@@ -1,3 +1,4 @@
+/* SPDX-License-Identifier: Apache-2.0 */
 /* ============================================================================
  * dijun_vpu_wire_io.h - Unix Domain Socket (AF_UNIX SOCK_SEQPACKET) + SCM_RIGHTS
  *                       Framing Helpers for Layer B (Server) & Layer C (Client)

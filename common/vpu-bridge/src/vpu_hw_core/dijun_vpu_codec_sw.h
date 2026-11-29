@@ -1,3 +1,4 @@
+/* SPDX-License-Identifier: Apache-2.0 */
 /* ============================================================================
  * dijun_vpu_codec_sw.h — Kernel VCMD/Memmap Probe, P010/NV12/NV21 Normalizer,
  *                        & Standards-Compliant H.264 CAVLC / HEVC CABAC SW Fallback

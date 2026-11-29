@@ -1,4 +1,5 @@
 #!/bin/sh
+# SPDX-License-Identifier: Apache-2.0
 # ============================================================================
 # hotbind_verify_w44_vpu_v2.sh - On-Device Hotbind & VPU V2 Verification Script
 #

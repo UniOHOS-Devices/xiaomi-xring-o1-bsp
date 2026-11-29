@@ -1,3 +1,4 @@
+/* SPDX-License-Identifier: Apache-2.0 */
 /* ============================================================================
  * libomx_core_vpu.c - Pure OHOS Musl OpenMAX IL 1.1.2 Core & VPU V2 Component
  *
@@ -677,7 +678,7 @@ struct omx_vpu_priv {
     int      poll_more_out;
     int64_t  eos_pending_ts;
 
-    /* Display-order SpatialDap Vision RPU FIFO for libdijun_cb1_dyn_hdr.so */
+    /* Display-order CB1 dynamic HDR RPU FIFO for libdijun_cb1_dyn_hdr.so */
     struct omx_rpu_item rpu_fifo[MAX_RPU_OUT_FIFO];
     uint32_t rpu_head;
     uint32_t rpu_count;

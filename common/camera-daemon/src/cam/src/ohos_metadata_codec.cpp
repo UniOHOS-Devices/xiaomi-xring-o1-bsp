@@ -1,3 +1,4 @@
+/* SPDX-License-Identifier: Apache-2.0 */
 #include "ohos_metadata_codec.h"
 
 #include <string.h>

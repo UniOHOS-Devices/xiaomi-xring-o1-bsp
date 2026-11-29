@@ -1,3 +1,4 @@
+/* SPDX-License-Identifier: Apache-2.0 */
 #ifndef HRIL_DIJUN_ABI_H
 #define HRIL_DIJUN_ABI_H
 

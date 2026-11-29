@@ -1,3 +1,4 @@
+/* SPDX-License-Identifier: Apache-2.0 */
 /*
  * Regression test for DisplayComposerService::OnVBlank+40 single-slot vBlankCb_ UAF
  * AND DP-1 (devId=1) auto power-on on first Commit(1).

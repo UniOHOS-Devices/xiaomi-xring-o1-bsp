@@ -76,7 +76,7 @@ def scan_repo(root: str, check_dco: bool = True) -> int:
 
     if check_dco and os.path.isdir(os.path.join(root, ".git")):
         revs = subprocess.check_output(
-            ["git", "-C", root, "rev-list", "--all"], text=True
+            ["git", "-C", root, "rev-list", "--no-merges", "--all"], text=True
         ).splitlines()
         for rev in revs:
             body = subprocess.check_output(

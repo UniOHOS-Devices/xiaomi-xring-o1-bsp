@@ -1,3 +1,4 @@
+/* SPDX-License-Identifier: Apache-2.0 */
 #ifndef DIJUN_OS4_HAL_BRIDGE_H
 #define DIJUN_OS4_HAL_BRIDGE_H
 

@@ -1,4 +1,5 @@
 #!/bin/sh
+# SPDX-License-Identifier: Apache-2.0
 # =============================================================================
 # hotbind_verify_w46_standby_fwk.sh -- Wave 4.6 Live-Findings-Fix Standby Power
 # & Framework Toybox POSIX Reversible MS_BIND Hotbind & Verification Tool

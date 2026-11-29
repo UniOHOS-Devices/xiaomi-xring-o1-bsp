@@ -1,4 +1,5 @@
 #!/bin/sh
+# SPDX-License-Identifier: Apache-2.0
 # Post-Wave 4.8 Reversible Inner-Loop MS_BIND Hot-Bind & Rollback Script (Topic 2: Sec + FP)
 # Pure Toybox POSIX /bin/sh + MIRBSD KSH R59 safe; default --dry-run; FORCE_DRY_RUN=1 overrides all.
 # Strictly ZERO touch of /data/chipset/el1/userauth/userauth_db.bin; enforces BRI=0 on exit.
@@ -67,7 +68,6 @@ libfingerprint_auth_interface_service_2.0.z.so:/vendor/lib64/libfingerprint_auth
 libuser_auth_interface_service_4.1.z.so:/vendor/lib64/libuser_auth_interface_service_4.1.z.so
 w44_fp_live_probe:/vendor/bin/w44_fp_live_probe
 dijun_enforcing_boot_guard:/vendor/bin/dijun_enforcing_boot_guard
-dijun_sovereign_daemon:/vendor/bin/dijun_sovereign_daemon
 dijun_anco_ns_init:/vendor/bin/dijun_anco_ns_init
 selinux_enforcing_guard_v2.sh:/vendor/bin/selinux_enforcing_guard_v2.sh
 postw48_enforcing_15min_gauntlet.sh:/vendor/bin/postw48_enforcing_15min_gauntlet.sh

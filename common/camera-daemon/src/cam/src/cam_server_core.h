@@ -1,3 +1,4 @@
+/* SPDX-License-Identifier: Apache-2.0 */
 #ifndef DIJUN_CAM_SERVER_CORE_H
 #define DIJUN_CAM_SERVER_CORE_H
 

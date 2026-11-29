@@ -1,3 +1,4 @@
+/* SPDX-License-Identifier: Apache-2.0 */
 /*
  * test_dijun_mt6639_ctl.c - Host ASan+UBSan+LSan & TSan test suite for dijun_mt6639_ctl.
  *

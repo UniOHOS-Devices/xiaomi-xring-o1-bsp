@@ -1,3 +1,4 @@
+/* SPDX-License-Identifier: Apache-2.0 */
 /*
  * dijun DRM composer VDI 使用的 DRM + XRing DPU/DP OS4 6.18 UAPI 子集（自包含，不依赖 libdrm）。
  *

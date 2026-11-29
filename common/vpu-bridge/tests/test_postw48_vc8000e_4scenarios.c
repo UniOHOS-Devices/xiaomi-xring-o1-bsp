@@ -1,3 +1,4 @@
+/* SPDX-License-Identifier: Apache-2.0 */
 /* ============================================================================
  * test_postw48_vc8000e_4scenarios.c - Post-Wave 4.8 VC8000E Four Daily Scenarios
  * + OMX RGB32/VBR Hardware Routing + W48-P2 Zero-Regression Host Suite

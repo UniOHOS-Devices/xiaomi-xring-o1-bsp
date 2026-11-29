@@ -1,3 +1,4 @@
+/* SPDX-License-Identifier: Apache-2.0 */
 #ifndef DIJUN_SIDECAR_WIRE_H
 #define DIJUN_SIDECAR_WIRE_H
 

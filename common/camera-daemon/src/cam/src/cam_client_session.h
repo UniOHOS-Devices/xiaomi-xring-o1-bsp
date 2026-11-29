@@ -1,3 +1,4 @@
+/* SPDX-License-Identifier: Apache-2.0 */
 #ifndef CAM_CLIENT_SESSION_H
 #define CAM_CLIENT_SESSION_H
 

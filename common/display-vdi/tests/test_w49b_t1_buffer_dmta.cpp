@@ -1,3 +1,4 @@
+/* SPDX-License-Identifier: Apache-2.0 */
 /*
  * Wave 4.9B Track 1 Host Unit Test Suite (Normal / ASan+UBSan+LSan / TSan):
  *   1. OS4 mapper.xring.so stride alignment:

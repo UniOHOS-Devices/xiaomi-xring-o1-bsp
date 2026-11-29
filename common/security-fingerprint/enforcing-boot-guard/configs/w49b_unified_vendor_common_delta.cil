@@ -90,8 +90,6 @@ RGED DELTA: w49_t4_bh18_mrcb <<<
 (allow dijun_oled_guard dijun_sidecar_data_file (file (append create getattr lock map open read rename setattr unlink watch write)))
 (allow dijun_xring_perf_daemon dijun_sidecar_data_file (dir (add_name create getattr open read remove_name search watch write)))
 (allow dijun_xring_perf_daemon dijun_sidecar_data_file (file (append create getattr lock map open read rename setattr unlink watch write)))
-(allow dijun_sovereign_daemon dijun_sidecar_data_file (dir (add_name create getattr open read remove_name search watch write)))
-(allow dijun_sovereign_daemon dijun_sidecar_data_file (file (append create getattr lock map open read rename setattr unlink watch write)))
 (allow dijun_pd_jeita_guard dijun_sidecar_data_file (dir (add_name create getattr open read remove_name search watch write)))
 (allow dijun_pd_jeita_guard dijun_sidecar_data_file (file (append create getattr lock map open read rename setattr unlink watch write)))
 (allow dijun_typec_audio_router dijun_sidecar_data_file (dir (getattr open read search watch)))

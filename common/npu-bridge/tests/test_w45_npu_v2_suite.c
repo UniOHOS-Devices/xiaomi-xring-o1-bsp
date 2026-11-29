@@ -1,3 +1,4 @@
+/* SPDX-License-Identifier: Apache-2.0 */
 /* ============================================================================
  * test_w45_npu_v2_suite.c - Host Normal (-O2) + ASan/UBSan/LSan + TSan Gate Suite
  *

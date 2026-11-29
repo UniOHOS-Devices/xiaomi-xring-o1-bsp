@@ -1,3 +1,4 @@
+/* SPDX-License-Identifier: Apache-2.0 */
 /* ============================================================================
  * `dijun_ril_bridge`: Bionic [vendor] 5G Modem Bridge (`/dev/unix/socket/dijun/ril.v1`)
  *

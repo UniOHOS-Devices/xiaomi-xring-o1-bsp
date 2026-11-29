@@ -1,3 +1,4 @@
+/* SPDX-License-Identifier: Apache-2.0 */
 /* ============================================================================
  * dijun_vpu_codec_vdi.h - Pure OHOS Musl VPU V2 Client + OpenMAX IL 1.1.2 ABI
  *

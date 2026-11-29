@@ -1,3 +1,4 @@
+/* SPDX-License-Identifier: Apache-2.0 */
 /*
  * test_postw48_dpu_rch_ltpo_hdr.cpp - Post-Wave 4.8 DPU Video Direct Scanout,
  * 1-120Hz LTPO Content Cadence Lock, and 3200 nits Peak HDR / SpatialDap / HDR Vivid /

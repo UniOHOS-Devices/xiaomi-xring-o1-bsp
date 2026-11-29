@@ -1,3 +1,4 @@
+/* SPDX-License-Identifier: Apache-2.0 */
 /* ============================================================================
  * test_w44_vpu_v2_suite.c - Host ASan+UBSan+LSan & TSan Full-Throttle Gate Suite
  *

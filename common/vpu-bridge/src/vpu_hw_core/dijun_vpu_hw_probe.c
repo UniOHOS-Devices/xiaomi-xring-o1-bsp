@@ -1,3 +1,4 @@
+/* SPDX-License-Identifier: Apache-2.0 */
 /* ============================================================================
  * dijun_vpu_hw_probe.c - VCMD 56B/24B Probe, Dynamic Hardware Fuse Discovery,
  *                        Thread-Local DmabufInit(1), & Session Lifecycle

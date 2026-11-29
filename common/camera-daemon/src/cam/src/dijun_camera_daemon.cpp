@@ -1,3 +1,4 @@
+/* SPDX-License-Identifier: Apache-2.0 */
 /* ============================================================================
  * dijun Route A Pure OHOS musl Camera Daemon (`dijun_camera_daemon`)
  *

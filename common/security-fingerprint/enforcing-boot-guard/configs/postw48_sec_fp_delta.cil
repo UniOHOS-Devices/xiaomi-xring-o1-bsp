@@ -60,9 +60,6 @@
 (allow dijun_selinux_probe sysfs_leds_40 (dir (search getattr open read)))
 (allow dijun_selinux_probe sysfs_leds_40 (file (getattr open read write)))
 
-;; [PostW48-Sovereign] Ensure dijun_sovereign_daemon manages /data/vendor/dijun/fp_mode.conf
-(allow dijun_sovereign_daemon data_vendor_40 (dir (search getattr open read write add_name remove_name)))
-(allow dijun_sovereign_daemon data_vendor_40 (file (create open read write getattr setattr rename unlink)))
 
 ;; ============================================================================
 ;; [PostW48-R2-P0-A] Live-2A Enforcing=1 31-Rule Precise Gap Closure

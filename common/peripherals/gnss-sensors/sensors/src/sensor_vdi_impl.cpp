@@ -1,3 +1,4 @@
+/* SPDX-License-Identifier: Apache-2.0 */
 /*
  * sensor_vdi_impl.cpp — Pure aarch64-linux-ohos musl Sensor VDI plugin
  *   (/vendor/lib64/libhdi_sensor_impl.z.so) for Xiaomi 15S Pro (dijun / XRING O1).

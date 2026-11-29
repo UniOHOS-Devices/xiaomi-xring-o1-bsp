@@ -1,4 +1,5 @@
 #!/bin/sh
+# SPDX-License-Identifier: Apache-2.0
 # Post-Wave 4.8 R2 SELinux Enforcing 90s Self-Rescue Dead-Man Watchdog v2 (selinux_enforcing_guard_v2.sh)
 # Target: /vendor/bin/selinux_enforcing_guard_v2.sh & /vendor/bin/selinux_enforcing_guard.sh
 # Context: u:object_r:dijun_hw_diag_exec:s0

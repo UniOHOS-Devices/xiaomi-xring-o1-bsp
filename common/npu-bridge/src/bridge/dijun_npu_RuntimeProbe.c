@@ -1,3 +1,4 @@
+/* SPDX-License-Identifier: Apache-2.0 */
 /* ============================================================================
  * dijun_npu_RuntimeProbe.c - Bionic Sidecar XRING O1 NPU v2 CLI Probe
  *

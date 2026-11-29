@@ -1,4 +1,5 @@
 #!/bin/sh
+# SPDX-License-Identifier: Apache-2.0
 set -u
 export PATH="/system/bin:/vendor/bin:/bin:/usr/bin"
 printf '0\n' > /sys/class/backlight/panel0-backlight/brightness 2>/dev/null || true

@@ -1,3 +1,4 @@
+/* SPDX-License-Identifier: Apache-2.0 */
 /*
  * Minimal -nostdlib++ C++17 runtime support for Bionic AArch64 PIE executables.
  * Provides operator new/delete and std::__ndk1::mutex backed directly by

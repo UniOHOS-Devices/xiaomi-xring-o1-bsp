@@ -1,3 +1,4 @@
+/* SPDX-License-Identifier: Apache-2.0 */
 /* ============================================================================
  * npu_v2_probe.c - OHOS Musl ARM64 PIE Probe for XRING O1 NPU v2 Full Runtime
  *

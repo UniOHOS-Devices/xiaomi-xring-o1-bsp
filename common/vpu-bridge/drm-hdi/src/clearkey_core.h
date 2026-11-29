@@ -1,3 +1,4 @@
+/* SPDX-License-Identifier: Apache-2.0 */
 /*
  * Clean-room FIPS-197 AES-128 (ECB / CTR-CENC / CBC-CBCS pattern), RFC 4648 Base64url,
  * ISO BMFF PSSH v0/v1 KID extractor, and W3C EME ClearKey 1.1 JWK session engine.

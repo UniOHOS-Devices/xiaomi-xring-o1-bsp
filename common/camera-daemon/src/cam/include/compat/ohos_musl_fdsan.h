@@ -1,3 +1,4 @@
+/* SPDX-License-Identifier: Apache-2.0 */
 #ifndef DIJUN_OHOS_MUSL_FDSAN_H
 #define DIJUN_OHOS_MUSL_FDSAN_H
 

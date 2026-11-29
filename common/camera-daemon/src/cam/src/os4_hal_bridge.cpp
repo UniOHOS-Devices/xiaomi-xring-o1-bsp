@@ -1,3 +1,4 @@
+/* SPDX-License-Identifier: Apache-2.0 */
 #include "os4_hal_bridge.h"
 
 #include <dirent.h>

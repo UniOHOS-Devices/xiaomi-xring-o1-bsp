@@ -1,3 +1,4 @@
+/* SPDX-License-Identifier: Apache-2.0 */
 /*
  * test_buffer_vdi_d1p.cpp — Stage D1+ 3-Way AFBC Unified Allocator + W41R5P1 10k Stress
  * & Seccomp Gate Suite for libdisplay_buffer_vdi_impl.z.so.

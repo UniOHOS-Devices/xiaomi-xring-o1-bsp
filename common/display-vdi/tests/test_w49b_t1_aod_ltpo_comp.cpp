@@ -1,3 +1,4 @@
+/* SPDX-License-Identifier: Apache-2.0 */
 /*
  * Wave 4.9B Track 1 Comprehensive Host Unit Test Suite (Normal / ASan+UBSan+LSan / TSan):
  *   - AOD-BUG-01..08:

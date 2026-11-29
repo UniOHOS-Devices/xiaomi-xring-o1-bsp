@@ -1,3 +1,4 @@
+/* SPDX-License-Identifier: Apache-2.0 */
 // Pure OHOS musl Vibrator VDI implementation (libhdi_vibrator_impl.z.so) for dijun CS40L26A.
 // Exports hdfVdiDesc (8-byte pointer to HdfVibratorVdiWrapper) with exact 35-slot vtable (296 bytes).
 #include "dijun_vibrator_vdi.h"

@@ -1,3 +1,4 @@
+/* SPDX-License-Identifier: Apache-2.0 */
 /* ============================================================================
  * dijun_npu_client.c - Pure OHOS Musl ARM64 XRING O1 NPU v2 Client Library
  *

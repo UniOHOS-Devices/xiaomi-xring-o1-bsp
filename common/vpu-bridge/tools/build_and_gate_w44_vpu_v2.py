@@ -1,4 +1,5 @@
 #!/usr/bin/env python3
+# SPDX-License-Identifier: Apache-2.0
 """
 build_and_gate_w44_vpu_v2.py - Master 2-Round (R1 == R2) Deterministic ARM64 Builder,
 Decoupled Hardware Core Zero-Socket Auditor, ELF Contract Gate, Poisoned-PATH POSIX
@@ -329,7 +330,7 @@ def build_round(round_tag: str, log_lines: list[str]) -> tuple[Path, dict[str, P
     )
 
     # 4. Sidecar Static ARM64 Supervisor `dijun_sidecar_init`
-    sc_src = SRC_DIR / "sidecar_init"
+    sc_src = Path(os.environ.get("UNIOHOS_CORE_DIR", str(PKG_ROOT.parents[3] / "UniOHOS/core"))) / "sidecar-runtime"
     bin_sc = out_dir / "dijun_sidecar_init"
     sc_objs: list[Path] = []
     for fn in ("dijun_sidecar_init.c", "dijun_sidecar_mounts.c", "dijun_prop_area.c"):
@@ -578,7 +579,7 @@ def run_host_sanitizers(asan_log: list[str], tsan_log: list[str]) -> None:
         vc8000e_c = str(PKG_ROOT / "tests/test_postw48_vc8000e_4scenarios.c")
         w49b_c = str(PKG_ROOT / "tests/test_w49b_t2_vpu_hdr_suite.c")
         wd_test_c = str(PKG_ROOT / "tests/test_w44_sidecar_vpu_watchdog.c")
-        sc_src = SRC_DIR / "sidecar_init"
+        sc_src = Path(os.environ.get("UNIOHOS_CORE_DIR", str(PKG_ROOT.parents[3] / "UniOHOS/core"))) / "sidecar-runtime"
 
         vpu_inc = [
             "-I", str(SRC_DIR / "vpu_hw_core"),

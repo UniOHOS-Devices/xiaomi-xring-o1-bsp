@@ -1,3 +1,4 @@
+/* SPDX-License-Identifier: Apache-2.0 */
 /*
  * dijun DRM composer VDI —— 真实系统调用实现 + 三路诊断。
  *

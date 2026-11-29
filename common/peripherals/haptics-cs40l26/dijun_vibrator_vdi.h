@@ -1,3 +1,4 @@
+/* SPDX-License-Identifier: Apache-2.0 */
 // Exact binary-compatible VDI header for OpenHarmony .115 Vibrator HDI Service 2.0.
 // Verified byte-for-byte against donor libvibrator_interface_service_2.0.z.so & libhdi_vibrator_impl.z.so.
 #ifndef DIJUN_VIBRATOR_VDI_H

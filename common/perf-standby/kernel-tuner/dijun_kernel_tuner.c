@@ -1,3 +1,4 @@
+/* SPDX-License-Identifier: Apache-2.0 */
 /*
  * dijun_kernel_tuner.c (v2.1.0-w43-addon — Wave 4.3 Addon #4)
  *

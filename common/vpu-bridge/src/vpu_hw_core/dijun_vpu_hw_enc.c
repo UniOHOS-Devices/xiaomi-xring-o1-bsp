@@ -1,3 +1,4 @@
+/* SPDX-License-Identifier: Apache-2.0 */
 /* ============================================================================
  * dijun_vpu_hw_enc.c - XRING O1 VC8000E 4K60 NV12/NV21/P010/UFBC HW Encoder
  *

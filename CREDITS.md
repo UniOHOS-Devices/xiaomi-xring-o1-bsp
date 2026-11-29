@@ -1,15 +1,10 @@
 **English** | [简体中文](CREDITS.zh-CN.md)
 
-# Credits & Upstream Open-Source Attribution
+# Upstream Attributions (`UniOHOS-Devices/xiaomi-xring-o1-bsp`)
 
-UniOHOS is built as an independent open-source project standing on the shoulders of the open-source systems community:
+This repository contains independent open-source hardware adaptation modules for Xiaomi `XRING O1` silicon, licensed primarily under `Apache-2.0` (with selected auxiliary drivers and board scripts under `MIT`; see [`NOTICE`](NOTICE) and [`LICENSE-MIT`](LICENSE-MIT)):
 
-- **OpenHarmony Project** (`Apache-2.0`): HDI/VDI interface contracts, `init`, `samgr`, and ArkTS system extension APIs.
-- **LLVM Project (`libc++`)** (`Apache-2.0 WITH LLVM-exception`): Standard C++ header compatibility site configuration referenced in `hybris-bridge` (copyright LLVM Project contributors).
-- **LVGL** (`MIT`): Embedded UI configuration definitions referenced in `recovery-updater`.
-- **LZ4 Format Specification** (`BSD-2-Clause`): Lightweight block compression format reference.
-- **Mesa 3D (`PanVK` / `Turnip` / `Zink` / `Gallium`)** (`MIT`): Open-source Vulkan and OpenGL implementations serving as Stage 2 bring-up and fallback GPU engines.
-- **libhybris** (`Apache-2.0`): Foundational architectural inspiration for bridging Bionic-linked hardware libraries across C library boundaries.
-- **Linux Kernel & AOSP** (`GPL-2.0-only WITH Linux-syscall-note` / `Apache-2.0`): Standard DRM/KMS, `DMA-BUF`, `sync_file`, ConfigFS, and `FUSE_PASSTHROUGH` UAPI contracts.
-
-All third-party product names and trademarks belong to their respective owners. Zero proprietary binaries are included in this repository.
+- **OpenHarmony Project** (`Apache-2.0`): HDI / VDI interface contracts (`display_composer`, `display_buffer`, `codec`, `audio`, `ril`, `sensor`, `battery`, `user_auth`, `fingerprint_auth`, `drm`).
+- **Linux Kernel & AOSP UAPI** (`GPL-2.0 WITH Linux-syscall-note` / `Apache-2.0`): standard DRM/KMS Atomic, `DMA-BUF` heaps, V4L2, ALSA/TinyALSA, ConfigFS, `nl80211`, and Binder/netlink user-space UAPI definitions.
+- **Khronos Group** (`Apache-2.0` / `MIT`): OpenCL 3.0, EGL, OpenGL ES, and Vulkan standard headers/constants used by `common/gpu-hdr-opencl/opencl-runtime/`.
+- **Optional External Plugin (`UniOHOS/plugin`)**: Dynamic HDR processing (`libdijun_cb1_dyn_hdr.so`) is maintained separately under `GPL-2.0-or-later` in [`UniOHOS/plugin`](https://github.com/UniOHOS/plugin/tree/main/plugins/cb1-hdr) to preserve clean `Apache-2.0` licensing in this BSP repository.

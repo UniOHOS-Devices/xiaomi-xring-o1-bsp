@@ -1,3 +1,4 @@
+/* SPDX-License-Identifier: Apache-2.0 */
 /*
  * dijun_xring_perf_daemon.c (v2.0 — Wave 4.1 R5)
  *

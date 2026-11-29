@@ -1,3 +1,4 @@
+/* SPDX-License-Identifier: Apache-2.0 */
 /*
  * 主机侧假 DRM 设备（Stage D1+ OS4 Linux 6.18 线程安全增强版）：
  *   1. 默认模拟 r213 2-plane card0 保持全部历史断言兼容；

@@ -67,13 +67,18 @@ NDK_CXX = NDK_BIN / "aarch64-linux-android35-clang++"
 
 # Prefer erofs-utils 1.9.4 (same as npu_runtime.erofs), fallback to workspace toolchain 1.8.5
 def pick_erofs_bin(name: str, sub: str) -> Path:
-    c1 = HOME / f"dijun-scratch-20261109/erofs-utils/{sub}/{name}"
-    if c1.is_file() and os.access(c1, os.X_OK):
-        return c1
-    c2 = WORKSPACE / f"local-byof/wifi-ref/local/toolchain/bin/{name}"
+    env_dir = os.environ.get("UNIOHOS_EROFS_BIN", "")
+    if env_dir:
+        for cand in (Path(env_dir) / name, Path(env_dir) / sub / name):
+            if cand.is_file() and os.access(cand, os.X_OK):
+                return cand
+    found = shutil.which(name)
+    if found:
+        return Path(found)
+    c2 = WORKSPACE / f"uniohos-tools/erofs-utils/bin/{name}"
     if c2.is_file() and os.access(c2, os.X_OK):
         return c2
-    raise FileNotFoundError(f"Missing erofs tool: {name}")
+    return Path(f"/usr/bin/{name}")
 
 
 MKFS_EROFS = pick_erofs_bin("mkfs.erofs", "mkfs")

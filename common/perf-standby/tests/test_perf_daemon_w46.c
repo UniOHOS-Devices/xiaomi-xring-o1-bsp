@@ -1,3 +1,4 @@
+/* SPDX-License-Identifier: Apache-2.0 */
 /*
  * test_perf_daemon_w46.c -- Wave 4.6 P1 Host Normal/ASan/TSan Regression & Debounce Suite
  * for dijun_xring_perf_daemon (v2.4.0-w46-standby):

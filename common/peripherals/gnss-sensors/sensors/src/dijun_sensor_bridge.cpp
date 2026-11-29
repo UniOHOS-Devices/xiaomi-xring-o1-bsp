@@ -1,3 +1,4 @@
+/* SPDX-License-Identifier: Apache-2.0 */
 /*
  * dijun_sensor_bridge.cpp — Cross-runtime SOCK_SEQPACKET Sensor Bridge Server
  *   (/vendor/bin/dijun_sensor_bridge, Bionic [vendor] PIE + host ASan/UBSan test target).

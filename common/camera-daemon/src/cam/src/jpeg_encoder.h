@@ -1,3 +1,4 @@
+/* SPDX-License-Identifier: Apache-2.0 */
 #ifndef DIJUN_JPEG_ENCODER_H
 #define DIJUN_JPEG_ENCODER_H
 

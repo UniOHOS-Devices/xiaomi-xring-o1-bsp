@@ -1,4 +1,5 @@
 #!/bin/sh
+# SPDX-License-Identifier: Apache-2.0
 # Stage D1+ (composer_vdi + buffer_vdi) 双 .so POSIX 热挂载与无损回退工装
 #
 # 硬性兼容与安全铁律：

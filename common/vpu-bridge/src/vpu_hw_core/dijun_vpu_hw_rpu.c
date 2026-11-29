@@ -1,3 +1,4 @@
+/* SPDX-License-Identifier: Apache-2.0 */
 /* ============================================================================
  * dijun_vpu_hw_rpu.c - Lock-Free Annex-B / AV1 OBU / VP9 / HDR Vivid / RPU Scanner
  *                      & Display-Order PTS + RPU Reorder Rings

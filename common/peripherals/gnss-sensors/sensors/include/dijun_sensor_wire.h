@@ -1,3 +1,4 @@
+/* SPDX-License-Identifier: Apache-2.0 */
 /*
  * dijun_sensor_wire.h — Cross-runtime SOCK_SEQPACKET wire protocol between:
  *   - OHOS musl Sensor VDI plugin (/vendor/lib64/libhdi_sensor_impl.z.so in sensor_host)

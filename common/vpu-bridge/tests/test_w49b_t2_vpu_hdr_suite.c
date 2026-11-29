@@ -1,3 +1,4 @@
+/* SPDX-License-Identifier: Apache-2.0 */
 /* ============================================================================
  * test_w49b_t2_vpu_hdr_suite.c - Wave 4.9B Track 2 VPU & True 10-bit P010 HDR
  * Vivid 4K60 Encode/Decode Full-Scenario Gate Suite

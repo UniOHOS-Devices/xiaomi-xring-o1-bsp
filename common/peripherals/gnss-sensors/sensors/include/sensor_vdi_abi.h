@@ -1,3 +1,4 @@
+/* SPDX-License-Identifier: Apache-2.0 */
 /*
  * sensor_vdi_abi.h — Exact binary ABI contract of HarmonyOS 7.0 (.115)
  *   /vendor/lib64/libsensor_interface_service_3.1.z.so <-> /vendor/lib64/libhdi_sensor_impl.z.so

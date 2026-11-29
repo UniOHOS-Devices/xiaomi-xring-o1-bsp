@@ -1,3 +1,4 @@
+/* SPDX-License-Identifier: Apache-2.0 */
 /* ============================================================================
  * dijun MediaTek T800 5G Dual-SIM Vendor RIL Plugin (`libdijun_ril_vendor.z.so`)
  *

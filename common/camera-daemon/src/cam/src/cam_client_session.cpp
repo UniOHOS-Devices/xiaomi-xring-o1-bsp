@@ -1,3 +1,4 @@
+/* SPDX-License-Identifier: Apache-2.0 */
 /* ============================================================================
  * dijun Camera `cam.v1` Client Session Engine (`DijunCamClientSession`)
  *

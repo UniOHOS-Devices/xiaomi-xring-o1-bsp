@@ -1,3 +1,4 @@
+/* SPDX-License-Identifier: Apache-2.0 */
 /*
  * dijun DRM composer VDI —— HDI/VDI 入口层（HW-W38-DPU-PLANES-DP）。
  *

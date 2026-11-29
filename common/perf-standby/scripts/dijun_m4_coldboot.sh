@@ -1,4 +1,5 @@
 #!/bin/sh
+# SPDX-License-Identifier: Apache-2.0
 # Wave 3.4 Final Cold-Boot Orchestrator (/vendor/bin/dijun_m4_coldboot.sh)
 #   - Wave 3.4 deltas over Wave 3.3:
 #       * Pre-load rpmsg_ns.ko -> virtio_rpmsg_bus.ko immediately BEFORE step1=kmods_start
@@ -1148,34 +1149,6 @@ fi
 for _w38_svc in dijun_xring_perf_daemon dijun_smart_chg_daemon dijun_typec_audio_router dijun_smart_aod_daemon dijun_touch_gesture_guard; do
     param set ohos.ctl.start "$_w38_svc" 2>/dev/null || true
 done
-# Wave 3.8 R4: Idempotent privacy_ad_rules.conf v1 (<4000 B) -> v2 (4903 B) upgrade before dijun_sovereign_daemon
-if [ -f /vendor/etc/dijun/privacy_ad_rules.conf ]; then
-    _pad_need_upg=0
-    if [ ! -f /data/vendor/dijun/privacy_ad_rules.conf ]; then
-        _pad_need_upg=1
-    else
-        set -- $(wc -c < /data/vendor/dijun/privacy_ad_rules.conf 2>/dev/null || echo 0)
-        _pad_sz="${1:-0}"
-        case "$_pad_sz" in
-            ''|*[!0-9]*) _pad_sz=0 ;;
-        esac
-        if [ "$_pad_sz" -lt 4000 ]; then
-            _pad_need_upg=1
-        fi
-    fi
-    if [ "$_pad_need_upg" -eq 1 ]; then
-        cat /vendor/etc/dijun/privacy_ad_rules.conf > /data/vendor/dijun/privacy_ad_rules.conf 2>/dev/null || \
-            cp /vendor/etc/dijun/privacy_ad_rules.conf /data/vendor/dijun/privacy_ad_rules.conf 2>/dev/null || true
-        chown 0:0 /data/vendor/dijun/privacy_ad_rules.conf 2>/dev/null || true
-        chmod 0644 /data/vendor/dijun/privacy_ad_rules.conf 2>/dev/null || true
-        log_msg "wave38_r4_privacy_ad_rules_upgraded=v2"
-    fi
-fi
-if [ -x /vendor/bin/dijun_sovereign_daemon ] && [ -f /data/vendor/dijun/privacy_ad_rules.conf ]; then
-    /vendor/bin/dijun_sovereign_daemon --apply-once --rules /data/vendor/dijun/privacy_ad_rules.conf --allowlist /data/vendor/dijun/su_allowlist.conf >> "$LOG" 2>&1 || true
-    param set ohos.ctl.start dijun_sovereign_daemon 2>/dev/null || true
-    log_msg "wave38_sovereign_guard=started"
-fi
 
 # 7e. Check optional external Mali G925 OpenCL driver EROFS (/data/dijun-ext/mali_drv.erofs, mounted natively by dijun_sidecar_init via LOOP_CTL_GET_FREE)
 if [ -f /data/dijun-ext/mali_drv.erofs ]; then
@@ -1361,10 +1334,6 @@ if [ -x /vendor/bin/dijun_opt4_runtime_tune.sh ]; then
     log_msg "v21_opt4_runtime_tune_rc=$_opt4_rc"
 fi
 if [ -x /vendor/bin/dijun_opt4_v331_tune_ae.sh ]; then
-    _opt4_ae_rc=0
-    /system/bin/sh /vendor/bin/dijun_opt4_v331_tune_ae.sh --apply --apply-boot >> "$LOG" 2>&1 || _opt4_ae_rc=$?
-    log_msg "v21_opt4_v331_tune_ae_rc=$_opt4_ae_rc"
-elif [ -x /vendor/bin/dijun_opt4_v331_tune_ae.sh ]; then
     _opt4_ae_rc=0
     /system/bin/sh /vendor/bin/dijun_opt4_v331_tune_ae.sh --apply --apply-boot >> "$LOG" 2>&1 || _opt4_ae_rc=$?
     log_msg "v21_opt4_v331_tune_ae_rc=$_opt4_ae_rc"

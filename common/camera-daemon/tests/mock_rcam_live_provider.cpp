@@ -1,3 +1,4 @@
+/* SPDX-License-Identifier: Apache-2.0 */
 /* Wave 3 Host Mock for OS4 `librcam_rci_provider_wrapper.so` + `mapper.xring.so`:
  *   - Exact Bionic ABI vtables:
  *       CameraProvider     [4]=getCameraIdList, [5]=getDeviceInterface

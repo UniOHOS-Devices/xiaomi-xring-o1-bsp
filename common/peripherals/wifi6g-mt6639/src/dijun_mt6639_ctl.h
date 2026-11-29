@@ -1,3 +1,4 @@
+/* SPDX-License-Identifier: Apache-2.0 */
 /*
  * dijun_mt6639_ctl.h - Pure static/OHOS-musl AArch64 MT6639 runtime ioctl(0x89F1) + nl80211
  * control & telemetry tool for HarmonyOS NEXT (.115) on Xiaomi 15S Pro (dijun).

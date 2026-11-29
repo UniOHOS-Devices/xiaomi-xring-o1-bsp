@@ -1,3 +1,4 @@
+/* SPDX-License-Identifier: Apache-2.0 */
 #ifndef DIJUN_HILOG_COMPAT_H
 #define DIJUN_HILOG_COMPAT_H
 

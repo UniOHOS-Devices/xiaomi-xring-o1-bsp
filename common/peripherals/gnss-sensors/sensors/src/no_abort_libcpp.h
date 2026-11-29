@@ -1,3 +1,4 @@
+/* SPDX-License-Identifier: Apache-2.0 */
 #ifndef DIJUN_NO_ABORT_LIBCPP_H
 #define DIJUN_NO_ABORT_LIBCPP_H
 

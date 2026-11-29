@@ -1,3 +1,4 @@
+/* SPDX-License-Identifier: Apache-2.0 */
 #ifndef DIJUN_OHOS_IPC_MIN_H
 #define DIJUN_OHOS_IPC_MIN_H
 

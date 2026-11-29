@@ -24,8 +24,8 @@
 
 | Directory | Function |
 | :--- | :--- |
-| [`common/display-vdi/`](common/display-vdi/) | 55-symbol `composer_vdi` + `buffer_vdi` (`RCH_V_0..3`, AFBC `0x31`, `3200 nits` HDR, LTPO `1-120Hz`, Smart AOD `1Hz`, `DP-1 4K60`, mandatory `BRI=0`). |
-| [`common/gpu-hdr-opencl/`](common/gpu-hdr-opencl/) | `Arm Immortalis-G925` OpenCL 3.0 probe & runtime bridge (`opencl-runtime/`, `Apache-2.0`; generic `TPIDR_EL0` `Hybris` bridge lives exclusively in [`UniOHOS/core/hybris-bridge`](https://github.com/UniOHOS/core/tree/main/hybris-bridge)). |
+| [`common/display-vdi/`](common/display-vdi/) | 55-symbol `composer_vdi` + `buffer_vdi` (`RCH_V_0..3`, AFBC `0x31`, `3200 nits` HDR, LTPO `1-120Hz`, Smart AOD `1Hz`, `DP-1 4K60`, recommended `BRI=0` burn-in guard). |
+| [`common/gpu-hdr-opencl/`](common/gpu-hdr-opencl/) | `Arm Immortalis-G925` OpenCL 3.0 probe & runtime bridge (`opencl-runtime/`, `Apache-2.0`; generic `TPIDR_EL0` `Hybris` bridge lives in [`UniOHOS/core/hybris-bridge`](https://github.com/UniOHOS/core/tree/main/hybris-bridge); optional `GPL-2.0-or-later` CB1 dynamic HDR plugin lives in [`UniOHOS/plugin`](https://github.com/UniOHOS/plugin/tree/main/plugins/cb1-hdr)). |
 | [`common/vpu-bridge/`](common/vpu-bridge/) | `VC8000D/E` hardware video codec OMX/HDI frontend (`AVC`/`HEVC`/`VP9`/`AV1` 8K decode & 4K60 encode via zero-copy `DMA-BUF`), Media DRM HDI v1.1, and Xiaomi MITEE DRM backend. |
 | [`common/npu-bridge/`](common/npu-bridge/) | 6-core XRING NPU host-to-Sidecar RPC bridge, client library, and idle wake-lock release guard. |
 | [`common/ril-bridge/`](common/ril-bridge/) | OpenHarmony `HRil` adapter + MTK T800 5G NR, VoLTE, SMS/MMS, CBS, and Dual-SIM fast-recovery bridge. |
@@ -54,6 +54,7 @@ Build scripts honor standard portable environment variables instead of machine-s
 ## Related Kernel Repository & Hygiene Check
 
 - **Kernel & DeviceTree (`GPL-2.0-only`)**: [`UniOHOS-Devices/xiaomi-xring-o1-kernel`](https://github.com/UniOHOS-Devices/xiaomi-xring-o1-kernel)
-- **Local Hygiene Gate**: `python3 scripts/check_hygiene.py`
+- **Optional Dynamic HDR Plugin (`GPL-2.0-or-later`)**: [`UniOHOS/plugin`](https://github.com/UniOHOS/plugin/tree/main/plugins/cb1-hdr) (`plugins/cb1-hdr`, deployed as `/vendor/lib64/libdijun_cb1_dyn_hdr.so`)
+- **Host Verification & Hygiene Gate**: `make check` (runs `scripts/check_hygiene.py`, script syntax verification, and host C unit tests)
 
-Licensed under the [Apache License, Version 2.0](LICENSE). See [`CREDITS.md`](CREDITS.md) for upstream attributions.
+Licensed under the [Apache License, Version 2.0](LICENSE) (selected auxiliary modules/scripts carry `MIT` headers; see [`NOTICE`](NOTICE), [`LICENSE-MIT`](LICENSE-MIT), and [`CREDITS.md`](CREDITS.md)).

@@ -1,3 +1,4 @@
+/* SPDX-License-Identifier: Apache-2.0 */
 /* ============================================================================
  * test_w44_sidecar_vpu_watchdog.c - Host ASan+UBSan+LSan Watchdog & Redline Gate
  *

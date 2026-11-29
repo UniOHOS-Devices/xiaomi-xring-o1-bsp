@@ -1,3 +1,4 @@
+/* SPDX-License-Identifier: Apache-2.0 */
 /*
  * test_composer_vdi_d1p.cpp — Stage D1+ (OS4 Linux 6.18) Comprehensive Host Suite
  * (Normal + ASan+UBSan+LSan + TSan)

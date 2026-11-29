@@ -1,3 +1,4 @@
+/* SPDX-License-Identifier: Apache-2.0 */
 /*
  * Clean, Zero-HiTEE OpenHarmony DRM V1_1 Dual-Router Service for dijun (XRING O1)
  * SONAME: libmedia_key_system_factory_wiseplay_service_1.1.z.so

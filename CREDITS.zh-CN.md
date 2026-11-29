@@ -1,15 +1,10 @@
 [English](CREDITS.md) | **简体中文**
 
-# 致谢与上游开源归属
+# 上游开源项目致谢（`UniOHOS-Devices/xiaomi-xring-o1-bsp`）
 
-本仓库基于独立开源实现构建，谨向以下上游开源项目致谢：
+本仓库为面向小米玄戒 `XRING O1` 芯片平台的独立开源硬件适配层实现，主体采用 `Apache-2.0` 协议（部分外设模块与板级脚本采用 `MIT` 协议，详见 [`NOTICE`](NOTICE) 与 [`LICENSE-MIT`](LICENSE-MIT)）：
 
-- **OpenHarmony 开源鸿蒙项目**（`Apache-2.0`）：HDI/VDI 硬件抽象标准接口规范、`init`、`samgr` 与系统服务框架契约。
-- **LLVM Project（`libc++`）**（`Apache-2.0 WITH LLVM-exception`）：`hybris-bridge` 中引用的标准 C++ 头文件配置参考。
-- **LVGL**（`MIT`）：`recovery-updater` 中引用的轻量级界面配置定义。
-- **LZ4 压缩格式规范**（`BSD-2-Clause`）：轻量级块压缩格式参考。
-- **Mesa 3D（`PanVK` / `Turnip` / `Zink` / `Gallium`）**（`MIT`）：开源 Vulkan/OpenGL 驱动栈，提供新芯片 Stage 2 图形启动与双引擎回退能力。
-- **libhybris**（`Apache-2.0`）：跨 C 库运行态硬件驱动桥接架构参考。
-- **Linux Kernel 与 AOSP**（`GPL-2.0-only WITH Linux-syscall-note` / `Apache-2.0`）：标准 DRM/KMS、`DMA-BUF`、`sync_file`、ConfigFS 与 `FUSE_PASSTHROUGH` UAPI 接口定义。
-
-所有第三方产品名称与商标均归各自权利人所有，本仓库不含任何专有闭源二进制文件。
+- **OpenHarmony 开源项目**（`Apache-2.0`）：提供显示、图形缓冲、编解码、音频、蜂窝通信、传感器、电池、生物识别与 DRM 等 HDI/VDI 接口规范。
+- **Linux Kernel 与 AOSP UAPI**（`GPL-2.0 WITH Linux-syscall-note` / `Apache-2.0`）：提供 DRM/KMS Atomic、`DMA-BUF`、ALSA、ConfigFS、`nl80211` 与系统调用标准用户态接口定义。
+- **Khronos Group**（`Apache-2.0` / `MIT`）：提供 `common/gpu-hdr-opencl/opencl-runtime/` 使用的标准 OpenCL 3.0 / EGL / Vulkan 接口常量定义。
+- **独立可选插件（`UniOHOS/plugin`）**：动态 HDR 处理插件（`libdijun_cb1_dyn_hdr.so`）按 `GPL-2.0-or-later` 物理隔离在 [`UniOHOS/plugin`](https://github.com/UniOHOS/plugin/tree/main/plugins/cb1-hdr)，确保本 BSP 仓库保持纯净 `Apache-2.0` 授权。

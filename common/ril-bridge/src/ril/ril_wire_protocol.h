@@ -1,3 +1,4 @@
+/* SPDX-License-Identifier: Apache-2.0 */
 #ifndef RIL_WIRE_PROTOCOL_H
 #define RIL_WIRE_PROTOCOL_H
 

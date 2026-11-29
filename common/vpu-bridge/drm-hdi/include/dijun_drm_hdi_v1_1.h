@@ -1,3 +1,4 @@
+/* SPDX-License-Identifier: Apache-2.0 */
 /*
  * OpenHarmony 6.0 / 7.0 (.115) DRM HDI V1_0 & V1_1 Binary-Exact C++ ABI Header
  *

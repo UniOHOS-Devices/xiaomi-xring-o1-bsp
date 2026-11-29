@@ -1,3 +1,4 @@
+/* SPDX-License-Identifier: Apache-2.0 */
 // Diagnostic logger for dijun CS40L26A pure musl Vibrator VDI (Post-W48 6-Preset Haptics Lab).
 // Enforces a 256 KiB file-level cap and emits a per-boot vdi-build identity line.
 #ifndef DIJUN_VIBRATOR_LOG_H

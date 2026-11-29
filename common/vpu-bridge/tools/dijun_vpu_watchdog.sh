@@ -1,4 +1,5 @@
 #!/bin/sh
+# SPDX-License-Identifier: Apache-2.0
 # ============================================================================
 # dijun_vpu_watchdog.sh - Pure POSIX/Toybox VPU V2 Bridge Listener & Keepalive
 #

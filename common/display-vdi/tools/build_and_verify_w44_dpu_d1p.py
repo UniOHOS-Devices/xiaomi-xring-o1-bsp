@@ -1,4 +1,5 @@
 #!/usr/bin/env python3
+# SPDX-License-Identifier: Apache-2.0
 """
 build_and_verify_w44_dpu_d1p.py — 100% Pure Offline (NO_LOCK) Deterministic 2-Round
 (R1 == R2) ARM64 OHOS Cross-Builder, ELF/Disassembly/Contract Gate, and Host

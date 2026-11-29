@@ -1,3 +1,4 @@
+/* SPDX-License-Identifier: Apache-2.0 */
 /*
  * sceneboard_optional_sa_dijun.cpp -- Wave 4.6 P1 KEEP_STOCK_SCENEBOARD Adapter
  *

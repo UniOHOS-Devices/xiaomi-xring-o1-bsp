@@ -1,3 +1,4 @@
+/* SPDX-License-Identifier: Apache-2.0 */
 /* ============================================================================
  * dijun_vpu_hw_core.h - Decoupled XRING O1 VC8000D/VC8000E Hardware Core API
  *

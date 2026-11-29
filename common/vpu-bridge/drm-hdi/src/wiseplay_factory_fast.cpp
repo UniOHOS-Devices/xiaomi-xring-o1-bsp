@@ -1,3 +1,4 @@
+/* SPDX-License-Identifier: Apache-2.0 */
 /*
  * Clean, deterministic, Huawei-TEE-free OpenHarmony DRM V1_1 HDI implementation
  * for Xiaomi 15S Pro (dijun / XRING O1 MiTEE).

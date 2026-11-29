@@ -1,4 +1,5 @@
 #!/bin/sh
+# SPDX-License-Identifier: Apache-2.0
 # Post-Wave 4.8 Default Cold-Boot SELinux Enforcing Switch & Recovery One-Click Reset Helper
 # Target: /vendor/bin/enforcing_coldboot_switch.sh (u:object_r:dijun_hw_diag_exec:s0)
 # Pure Toybox POSIX /bin/sh + MIRBSD KSH R59 safe; FORCE_DRY_RUN=1 overrides all modes.

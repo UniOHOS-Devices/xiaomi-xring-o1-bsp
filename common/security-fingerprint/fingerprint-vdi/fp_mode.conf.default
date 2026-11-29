@@ -1,6 +1,6 @@
 # Post-Wave 4.8 Goodix 3D Ultrasonic Fingerprint Dual-Mode Configuration
 # Target path on device: /data/vendor/dijun/fp_mode.conf
-# Managed by DijunControl.hap / dijun_sovereign_daemon (read-only by fp sidecar & fod bridge)
+# Managed by DijunControl.hap (read-only by fp sidecar & fod bridge)
 
 # blind_unlock=1 (default, SOC >= low_bat_cutoff_pct): screen-off BRI=0 direct ultrasonic blind unlock
 # blind_unlock=0 (power-save, or auto-entered when SOC < low_bat_cutoff_pct): screen-on unlock only

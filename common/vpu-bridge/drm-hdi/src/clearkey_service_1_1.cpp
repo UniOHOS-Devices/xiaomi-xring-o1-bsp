@@ -1,3 +1,4 @@
+/* SPDX-License-Identifier: Apache-2.0 */
 /*
  * Standalone OpenHarmony DRM V1_1 ClearKey 1.1 Factory Service
  * SONAME: libmedia_key_system_factory_clearkey_service_1.1.z.so

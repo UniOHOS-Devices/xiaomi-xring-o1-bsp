@@ -1,4 +1,5 @@
 #!/bin/sh
+# SPDX-License-Identifier: Apache-2.0
 # Post-Wave 4.8 R2 Short-Cycle Enforcing & Dead-Man Inherited-FD Rescue Smoke Helper
 # Target: /vendor/bin/postw48_r2_enforcing_smoke.sh (u:object_r:dijun_hw_diag_exec:s0)
 #

@@ -1,3 +1,4 @@
+/* SPDX-License-Identifier: Apache-2.0 */
 /*
  * test_sceneboard_optional_sa_w46.cpp -- Host Normal/ASan/TSan Suite
  * for sceneboard_optional_sa_dijun.cpp:

@@ -1,3 +1,4 @@
+/* SPDX-License-Identifier: Apache-2.0 */
 /*
  * 目标构建用的 composer 契约补齐头（dijun W38 侧 shim）。
  *

@@ -1,3 +1,4 @@
+/* SPDX-License-Identifier: Apache-2.0 */
 /* ============================================================================
  * dijun_vpu_hw_mem.c - Per-Session Private memmap_fd (MEMMAP_IOVA) & 34-Slot
  *                      External OH_NativeBuffer DMA-BUF Zero-Copy Pool

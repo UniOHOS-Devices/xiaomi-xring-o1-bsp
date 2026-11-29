@@ -1,3 +1,4 @@
+/* SPDX-License-Identifier: Apache-2.0 */
 #include "dijun_buffer_producer_ipc.h"
 
 #include <errno.h>

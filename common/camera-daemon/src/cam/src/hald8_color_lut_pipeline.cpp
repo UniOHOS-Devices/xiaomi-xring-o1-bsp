@@ -1,3 +1,4 @@
+/* SPDX-License-Identifier: Apache-2.0 */
 #include "hald8_color_lut_pipeline.h"
 #include "cam_wire_protocol.h"
 

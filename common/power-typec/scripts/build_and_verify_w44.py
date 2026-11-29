@@ -1,4 +1,5 @@
 #!/usr/bin/env python3
+# SPDX-License-Identifier: Apache-2.0
 """Pure offline deterministic build, sanitizer & ELF contract verifier for Wave 4.4 (Route B).
 
 Targets in out/:
@@ -27,7 +28,9 @@ sys.dont_write_bytecode = True
 
 W44_ROOT = Path(__file__).resolve().parent.parent
 SRC_W39 = W44_ROOT / "src/w39"
-SRC_USB = W44_ROOT / "src/usb_guard"
+CORE_ROOT = Path(os.environ.get("UNIOHOS_CORE_DIR", str(W44_ROOT.parents[3] / "UniOHOS/core")))
+SRC_USB = CORE_ROOT / "early-bringup/usb-udc-guard/src"
+UDC_TEST_DIR = CORE_ROOT / "early-bringup/usb-udc-guard/tests"
 INC_DIR = W44_ROOT / "include"
 TEST_DIR = W44_ROOT / "tests"
 SCRIPT_DIR = W44_ROOT / "scripts"
@@ -176,7 +179,7 @@ def run_sanitizers_and_cli_smoke(log_lines: list[str]) -> dict:
         udc_suite_asan = asan_dir / "test_udc_v2"
         run_cmd([
             host_cc, *asan_flags,
-            str(TEST_DIR / "test_usb_udc_guard_v2.c"),
+            str(UDC_TEST_DIR / "test_usb_udc_guard_v2.c"),
             "-pthread", "-o", str(udc_suite_asan),
         ])
         r2 = run_cmd([str(udc_suite_asan)], env={
@@ -296,7 +299,7 @@ def run_sanitizers_and_cli_smoke(log_lines: list[str]) -> dict:
         udc_suite_tsan = tsan_dir / "test_udc_tsan"
         run_cmd([
             host_cc, *tsan_flags,
-            str(TEST_DIR / "test_usb_udc_guard_v2.c"),
+            str(UDC_TEST_DIR / "test_usb_udc_guard_v2.c"),
             "-pthread", "-o", str(udc_suite_tsan),
         ])
         rt2 = run_cmd([str(udc_suite_tsan)], env={

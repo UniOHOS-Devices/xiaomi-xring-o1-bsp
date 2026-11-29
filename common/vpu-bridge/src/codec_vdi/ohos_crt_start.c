@@ -1,3 +1,4 @@
+/* SPDX-License-Identifier: Apache-2.0 */
 /* ============================================================================
  * ohos_crt_start.c — Minimal AArch64 Musl Entrypoint with PAC+BTI Property Note
  *

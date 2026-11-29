@@ -1,3 +1,4 @@
+/* SPDX-License-Identifier: Apache-2.0 */
 #include "cam_server_core.h"
 #include "jpeg_encoder.h"
 

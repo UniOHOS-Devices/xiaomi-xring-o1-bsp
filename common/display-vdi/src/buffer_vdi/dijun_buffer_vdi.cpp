@@ -1,3 +1,4 @@
+/* SPDX-License-Identifier: Apache-2.0 */
 // Upgraded DMA-heap buffer VDI for dijun (XRING O1) HarmonyOS 7.0 bring-up.
 // Implements the unmodified OpenHarmony IDisplayBufferVdi ABI.
 #include "idisplay_buffer_vdi.h"

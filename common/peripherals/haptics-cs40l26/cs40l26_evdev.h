@@ -1,3 +1,4 @@
+/* SPDX-License-Identifier: Apache-2.0 */
 // CS40L26A pure musl evdev Force-Feedback engine for dijun Vibrator VDI
 // (Post-Wave 4.8 Track 7: 6-Preset Master Library + 4-Knob Haptics Lab + Dual Hardware Safety Lock).
 //

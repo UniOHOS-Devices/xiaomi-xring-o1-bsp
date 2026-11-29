@@ -1,3 +1,4 @@
+/* SPDX-License-Identifier: Apache-2.0 */
 /*
  * test_composer_vdi_w43_aod.cpp — Wave 4.3 Addon #2 Host ASan+UBSan+LSan & TSan Suite
  *

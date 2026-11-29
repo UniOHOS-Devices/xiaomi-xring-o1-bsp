@@ -1,3 +1,4 @@
+/* SPDX-License-Identifier: Apache-2.0 */
 // Thin OS abstraction layer for CS40L26A evdev operations.
 // Allows deterministic offline host mocking without ever touching real /dev/input/*.
 #ifndef DIJUN_VIBRATOR_SYS_H

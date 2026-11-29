@@ -1,3 +1,4 @@
+/* SPDX-License-Identifier: Apache-2.0 */
 /*
  * 假 DRM 设备的观测面（Stage D1+ OS4 Linux 6.18 增强版）：
  *   1. 默认兼容 r213 2-plane / dijun 5-plane / W38 18-plane + DP-1 历史回归测试；

@@ -1,3 +1,4 @@
+/* SPDX-License-Identifier: Apache-2.0 */
 /* ============================================================================
  * dijun_npu_sha256.h - Self-Contained FIPS 180-4 SHA-256, NBG Model Validator,
  *                      and Atomic RCamControlSettings.txt Gate Writer

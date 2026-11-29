@@ -1,3 +1,4 @@
+/* SPDX-License-Identifier: Apache-2.0 */
 /* ============================================================================
  * dijun_vpu_hw_dec.c - XRING O1 VC8000D 8K/4K60/P010/AV1/AFBC Hardware Decoder
  *                      with External OH_NativeBuffer DMA-BUF Zero-Copy Pool

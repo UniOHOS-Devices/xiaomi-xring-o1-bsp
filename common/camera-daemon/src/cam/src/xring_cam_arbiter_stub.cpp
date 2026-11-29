@@ -1,3 +1,4 @@
+/* SPDX-License-Identifier: Apache-2.0 */
 /* ============================================================================
  * dijun `CameraSessionArbiter` Protocol Server (`xring_cam_arbiter_stub`)
  *

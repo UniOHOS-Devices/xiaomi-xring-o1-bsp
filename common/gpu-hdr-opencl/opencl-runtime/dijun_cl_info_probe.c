@@ -1,3 +1,4 @@
+/* SPDX-License-Identifier: Apache-2.0 */
 /*
  * dijun_cl_info_probe - OHOS musl AArch64 PIE OpenCL hardware probe & 16x16 SGEMM verifier.
  *

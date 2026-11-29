@@ -31,3 +31,7 @@ jobs:
                       subprocess.check_call(["bash", "-n", p])
           print("BSP_SYNTAX_OK")
           '
+      - name: Compile & Run Host C11 Unit Tests
+        run: |
+          make CC=gcc host-tests
+          make clean

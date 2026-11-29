@@ -1,3 +1,4 @@
+/* SPDX-License-Identifier: Apache-2.0 */
 #ifndef DIJUN_HDF_DEVMGR_REG_H
 #define DIJUN_HDF_DEVMGR_REG_H
 

@@ -1,3 +1,4 @@
+/* SPDX-License-Identifier: Apache-2.0 */
 /*
  * dijun DRM composer VDI —— KMS 核心实现。
  *

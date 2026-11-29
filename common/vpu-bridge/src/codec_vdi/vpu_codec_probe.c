@@ -1,3 +1,4 @@
+/* SPDX-License-Identifier: Apache-2.0 */
 /* ============================================================================
  * vpu_codec_probe.c - Pure OHOS Musl VPU V2 & OMX Anti-Gray Self-Test Tool
  *

@@ -1,3 +1,4 @@
+/* SPDX-License-Identifier: Apache-2.0 */
 /* ============================================================================
  * dijun_vpu_ipc_server.c - Layer B Sidecar Bionic VPU V2 Daemon
  *                          (/vendor/bin/dijun_vpu_bridge)

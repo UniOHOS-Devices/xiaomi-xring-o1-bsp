@@ -1,3 +1,4 @@
+/* SPDX-License-Identifier: Apache-2.0 */
 /*
  * Bionic Sidecar Mali OpenCL RPC Daemon (dijun_mali_cl_daemon).
  *

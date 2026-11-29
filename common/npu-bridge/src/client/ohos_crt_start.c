@@ -1,3 +1,4 @@
+/* SPDX-License-Identifier: Apache-2.0 */
 /* ============================================================================
  * Minimal AArch64 OHOS musl PIE _start (Scrt1 equivalent)
  *

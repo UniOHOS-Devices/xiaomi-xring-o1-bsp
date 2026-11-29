@@ -1,3 +1,4 @@
+/* SPDX-License-Identifier: Apache-2.0 */
 /*
  * M4-r8 Stage B UserAuth HDI Service Implementation (V4.1, pure musl C++, zero libteec_vendor.so)
  *

@@ -1,0 +1,13 @@
+UniOHOS-Devices/xiaomi-xring-o1-bsp
+Copyright (c) 2026 UniOHOS Contributors
+
+Licensed under the Apache License, Version 2.0 (SPDX-License-Identifier: Apache-2.0).
+See LICENSE for the full Apache-2.0 text.
+
+Selected standalone peripheral drivers and board helper scripts (including
+`common/peripherals/battery-hdi/`, `common/peripherals/consumerir-dual/`, and
+`profiles/xiaomi/dijun/fs/*.sh`) carry permissive `MIT` SPDX headers; see
+`LICENSE-MIT` for the full MIT license text.
+
+Zero proprietary firmware blobs, closed-source `.so`/`.ko` binaries, or device
+identifiers are stored in this repository.

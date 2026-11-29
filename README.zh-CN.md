@@ -25,7 +25,7 @@
 | 模块目录 | 核心职责 |
 | :--- | :--- |
 | [`common/display-vdi/`](common/display-vdi/) | 55 符号自研 DPU 送显与图形缓冲 VDI（`RCH_V_0..3`、AFBC `0x31`、`3200 nits` HDR、LTPO `1-120Hz`、Smart AOD `1Hz`、`DP-1 4K60` 与息屏 `BRI=0` 护屏）。 |
-| [`common/gpu-hdr-opencl/`](common/gpu-hdr-opencl/) | `Arm Immortalis-G925` 纯 `Apache-2.0` OpenCL 3.0 探测与运行态桥接（`opencl-runtime/`；通用 `TPIDR_EL0` `Hybris` 跳板位于 [`UniOHOS/core/hybris-bridge`](https://github.com/UniOHOS/core/tree/main/hybris-bridge)）。 |
+| [`common/gpu-hdr-opencl/`](common/gpu-hdr-opencl/) | `Arm Immortalis-G925` 纯 `Apache-2.0` OpenCL 3.0 探测与运行态桥接（`opencl-runtime/`；通用 `TPIDR_EL0` `Hybris` 跳板位于 [`UniOHOS/core/hybris-bridge`](https://github.com/UniOHOS/core/tree/main/hybris-bridge)；可选 `GPL-2.0-or-later` 动态 HDR 插件位于 [`UniOHOS/plugin`](https://github.com/UniOHOS/plugin/tree/main/plugins/cb1-hdr)）。 |
 | [`common/vpu-bridge/`](common/vpu-bridge/) | `VC8000D/E` 零拷贝 `DMA-BUF` 8K 硬解 / 4K60 硬编桥接、Media DRM HDI v1.1 与小米 MITEE DRM 后端。 |
 | [`common/npu-bridge/`](common/npu-bridge/) | 玄戒 6 核 NPU 跨命名空间推理桥接、客户端库与空闲唤醒锁自动释放守卫。 |
 | [`common/ril-bridge/`](common/ril-bridge/) | 开源鸿蒙 `HRil` 适配层与 MTK T800 基带 5G NR / VoLTE / 短信 / 双卡快速回网桥接。 |
@@ -54,6 +54,7 @@
 ## 配套内核与本地合规自检
 
 - **配套 `GPL-2.0-only` 内核仓**：[`UniOHOS-Devices/xiaomi-xring-o1-kernel`](https://github.com/UniOHOS-Devices/xiaomi-xring-o1-kernel)
-- **本地合规门禁**：`python3 scripts/check_hygiene.py`
+- **可选 `GPL-2.0-or-later` 动态 HDR 插件**：[`UniOHOS/plugin`](https://github.com/UniOHOS/plugin/tree/main/plugins/cb1-hdr)（`plugins/cb1-hdr`，目标设备部署为 `/vendor/lib64/libdijun_cb1_dyn_hdr.so`）
+- **宿主机校验与合规门禁**：`make check`（自动执行合规门禁、脚本语法检查与宿主机 C 单测）
 
-采用 [Apache License, Version 2.0](LICENSE) 开源发布，上游归属见 [`CREDITS.zh-CN.md`](CREDITS.zh-CN.md)。
+采用 [Apache License, Version 2.0](LICENSE) 开源发布（部分外设驱动与脚本采用兼容的 `MIT` 协议，详见 [`NOTICE`](NOTICE)、[`LICENSE-MIT`](LICENSE-MIT) 与 [`CREDITS.zh-CN.md`](CREDITS.zh-CN.md)）。

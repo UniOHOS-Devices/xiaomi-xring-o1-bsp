@@ -1,3 +1,4 @@
+/* SPDX-License-Identifier: Apache-2.0 */
 /* Auto-generated real non-zero-residual HEVC (strict profile=Main, libx265) & AVC (libx264)
  * Annex-B anti-gray verification vectors (verified via host ffmpeg decode, std_luma > 50.0).
  * ZERO cbf=0 synthetic flat frames! ZERO HEVC Rext (profile_idc=4)! */

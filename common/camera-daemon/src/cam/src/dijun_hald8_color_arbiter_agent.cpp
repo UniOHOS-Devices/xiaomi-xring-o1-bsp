@@ -1,3 +1,4 @@
+/* SPDX-License-Identifier: Apache-2.0 */
 /* ============================================================================
  * `/vendor/bin/dijun_hald8_color_arbiter_agent` (OHOS musl -nostdlib++ PIE)
  *
