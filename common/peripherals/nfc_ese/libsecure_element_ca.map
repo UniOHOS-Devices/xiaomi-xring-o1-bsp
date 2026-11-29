@@ -1,0 +1,14 @@
+{
+  global:
+    __cfi_check;
+    VendorSecureElementOnStart;
+    VendorSecureElementCaInit;
+    VendorSecureElementCaUninit;
+    VendorSecureElementCaGetAtr;
+    VendorSecureElementCaOpenLogicalChannel;
+    VendorSecureElementCaOpenBasicChannel;
+    VendorSecureElementCaCloseChannel;
+    VendorSecureElementCaTransmit;
+  local:
+    *;
+};

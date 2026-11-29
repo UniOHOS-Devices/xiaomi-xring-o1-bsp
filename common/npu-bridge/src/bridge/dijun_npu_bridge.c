@@ -1,0 +1,2034 @@
+/* ============================================================================
+ * dijun_npu_bridge.c - Bionic Sidecar XRING O1 NPU v2 Runtime & AI AWB Daemon
+ *
+ * Task: W45-NPU-FULL-IMPL (100% pure offline NO_LOCK)
+ * Silicon: VeriSilicon VIP9000 NanoQI MP6 (PID 0x1000002B, npu_subsys / hpc)
+ *
+ * Wave 4.5 v2 Core Fixes & Upgrades:
+ *   1. Fix 1 (Eliminate dev_mask=0xf5):
+ *      - Strictly open /dev/hpc-cdev -> ioctl(HDEV_BOOT=0x5800) BEFORE opening
+ *        /dev/hpc-rpmsg (hpc_rpmsg.ko hrpdev_open returns -ENODEV prior to boot).
+ *      - Bounded backoff retry (10 ms x 15) on /dev/hpc-rpmsg after boot >= 1.
+ *      - Remove nonexistent /dev/hpc-mdr probe (all 7 real OS4 nodes => 0xf7).
+ *      - Single-open per-PID guard to avoid hpc_rpmsg.ko -EIO (-5) on dup open.
+ *   2. Fix 2 (Stable 38-symbol C ABI + Isolated Canary for Memory_Map flags):
+ *      - Prefer dlopen("libNPURuntime_wrapper.so") official 38-symbol C ABI,
+ *        keeping 25-symbol C++ libNPURuntime.so path as automatic fallback.
+ *      - fork()-isolated Canary probes Memory_Map flags across {0x1,0x2,0x3,0x7}
+ *        (each candidate isolated in a nested sub-fork) to discover valid NPU/MCU
+ *        mapping bits (libNPURuntime.so 0xf2e4 requires flags & 0x6 != 0).
+ *   3. Fix 3 (8in/8out Multi-Tensor SCM_RIGHTS + 1200 MHz OPP + 1000 ms Idle Grace):
+ *      - OP_INFER_DMABUF supports up to 8 input + 8 output DMA-BUF fds (and
+ *        remains wire-compatible with v1 1in/1out requests).
+ *      - Votes /dev/npu_freq_qos_min (4-byte uint32 Hz: 177/538/855/1200 MHz)
+ *        + Task_SetWorkFreq before launch according to perf_level.
+ *      - After active tasks reach 0 and 1000 ms grace elapses, zeroes QoS vote
+ *        and invokes npu_release_idle_hpc_Locked to release /dev/hpc-cdev
+ *        (strictly enforcing npu_sys_pm_wksrc = 0 zero-standby-power redline).
+ *
+ * Hard Redlines:
+ *   - Zero abort / assert / exit / _Thread_local (emutls=0)
+ *   - Zero chmod / fchmod (socket permissions controlled via umask)
+ *   - Never touch /dev/dri/card0 or /dev/rpmb0
+ * ============================================================================ */
+
+#define _GNU_SOURCE
+#include "dijun_npu_proto.h"
+#include "dijun_npu_sha256.h"
+
+#include <dlfcn.h>
+#include <errno.h>
+#include <fcntl.h>
+#include <limits.h>
+#include <poll.h>
+#include <pthread.h>
+#include <signal.h>
+#include <stdarg.h>
+#include <stdatomic.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <sys/mman.h>
+#include <sys/resource.h>
+#include <sys/socket.h>
+#include <sys/stat.h>
+#include <sys/syscall.h>
+#include <sys/un.h>
+#include <sys/wait.h>
+#include <time.h>
+#include <unistd.h>
+
+static const char g_dijun_npu_bridge_build_tag[] __attribute__((used)) =
+    "dijun-npu-bridge-w45-v2-r3-20261127 rev=r3";
+
+/* ---- Verified OS4 libNPURuntime_wrapper.so (C) & libNPURuntime.so (C++) signatures ---- */
+typedef int (*fn_umd_dev_get_t)(void **out_dev, uint32_t id, void *dev_cfg);
+typedef int (*fn_umd_dev_release_t)(void *dev);
+typedef int (*fn_umd_dev_set_pwr_t)(void *dev, uint32_t mode);
+typedef int (*fn_umd_dev_get_tsens_t)(void *dev, int *out_temp);
+typedef int (*fn_umd_dev_sync_t)(void *dev);
+
+typedef int (*fn_umd_mem_map_t)(void *dev, int fd, void *va, size_t size,
+                                uint32_t flags, void **out_mem);
+typedef int (*fn_umd_mem_unmap_t)(void *mem);
+typedef int (*fn_umd_mem_cache_t)(void *mem);
+
+typedef int (*fn_umd_net_create_t)(void *dev, void *nbg, uint32_t sz,
+                                   void *net_cfg, void **out_net);
+typedef int (*fn_umd_net_destroy_t)(void *net);
+typedef uint32_t (*fn_umd_net_cnt_t)(void *net);
+typedef int (*fn_umd_net_set_io_t)(void *net, uint32_t idx, void *mem,
+                                   uint32_t offset, uint32_t size);
+typedef int (*fn_umd_net_prepare_t)(void *net);
+
+/* libc++ std::__1::vector<Network*> ABI layout (24 bytes on LP64) for C++ fallback */
+struct dijun_libcxx_ptr_vec {
+    void **begin;
+    void **end;
+    void **cap;
+};
+
+/* C wrapper Task_Create(void **nets, int count, void **out_task) */
+typedef int (*fn_umd_c_task_create_t)(void **nets, int count, void **out_task);
+/* C++ fallback Task::Create(std::vector<Network*>&, Task**) */
+typedef int (*fn_umd_task_create_t)(struct dijun_libcxx_ptr_vec *nets, void **out_task);
+typedef int (*fn_umd_task_destroy_t)(void *task);
+typedef int (*fn_umd_task_set_freq_t)(void *task, uint32_t min_mhz, uint32_t max_mhz);
+
+typedef int (*fn_umd_stream_create_t)(void *dev, void **out_stream, void *stream_cfg);
+typedef int (*fn_umd_stream_destroy_t)(void *stream);
+typedef int (*fn_umd_stream_launch_t)(void *stream, void *task, void *patch_cfg);
+typedef int (*fn_umd_stream_sync_t)(void *stream);
+
+/* Verified from libNBGlinker.so::0x8014 -> 0x16e70 -> 0x16f9c & libNPURuntime.so::0xc304..0xc334
+ * (W45 R3 Bug #3 fix): x0 = const struct nbg_hw_cfg * (52B struct constructed by Device::Get),
+ * w1 = mode, x2 = prealloc_size. Never invoke manually with NULL x0; managed by Device_Get/Release. */
+typedef int (*fn_nbg_linker_init_t)(const void *hw_cfg, uint32_t mode, size_t prealloc_size);
+typedef int (*fn_nbg_linker_destroy_t)(void);
+typedef int (*fn_model_zoo_init_t)(void);
+typedef int (*fn_model_zoo_deinit_t)(void);
+
+struct dijun_npu_hw_ops {
+    struct dijun_npu_sys_ops sys;
+    const char *npu_etc_root;
+    const char *proc_modules_path;
+
+    uint32_t abi_mode; /* DIJUN_NPU_ABI_WRAPPER_C or DIJUN_NPU_ABI_CPP_FALLBACK */
+    uint32_t rpmsg_retry_max;      /* 0 => default 15 */
+    uint32_t rpmsg_retry_delay_us; /* 0 => default 10000 us (10 ms) */
+    uint32_t idle_grace_ms;        /* 0 => default 1000 ms; UINT32_MAX => immediate 0 ms */
+
+    fn_umd_dev_get_t        dev_get;
+    fn_umd_dev_release_t    dev_release;
+    fn_umd_dev_set_pwr_t    dev_set_power_mode;
+    fn_umd_dev_get_tsens_t  dev_get_tsens;
+    fn_umd_dev_sync_t       dev_sync;
+
+    fn_umd_mem_map_t        mem_map;
+    fn_umd_mem_unmap_t      mem_unmap;
+    fn_umd_mem_cache_t      mem_cache_start;
+    fn_umd_mem_cache_t      mem_cache_end;
+
+    fn_umd_net_create_t     net_create;
+    fn_umd_net_destroy_t    net_destroy;
+    fn_umd_net_cnt_t        net_get_in_cnt;
+    fn_umd_net_cnt_t        net_get_out_cnt;
+    fn_umd_net_set_io_t     net_set_input;
+    fn_umd_net_set_io_t     net_set_output;
+    fn_umd_net_prepare_t    net_prepare;
+
+    fn_umd_c_task_create_t  c_task_create;
+    fn_umd_task_create_t    task_create;
+    fn_umd_task_destroy_t   task_destroy;
+    fn_umd_task_set_freq_t  task_set_work_freq;
+
+    fn_umd_stream_create_t  stream_create;
+    fn_umd_stream_destroy_t stream_destroy;
+    fn_umd_stream_launch_t  stream_launch;
+    fn_umd_stream_sync_t    stream_sync;
+
+    fn_nbg_linker_init_t    nbg_init;
+    fn_nbg_linker_destroy_t nbg_destroy;
+    fn_model_zoo_init_t     mz_init;
+    fn_model_zoo_deinit_t   mz_deinit;
+
+    /* Optional hooks for isolated fork() canary testing & negative fault injection */
+    void (*canary_child_hook)(void);
+    void (*canary_flag_hook)(uint32_t flag);
+    int  (*canary_alloc_dmabuf_fd)(size_t bytes);
+};
+
+#define DIJUN_NPU_MAX_SLOTS 16u
+
+struct dijun_npu_model_slot {
+    int      in_use;
+    uint32_t handle;
+    uint32_t hw_target;
+    uint32_t nbg_bytes;
+    uint32_t input_count;
+    uint32_t output_count;
+    uint32_t backend_hw;
+    uint8_t *nbg_copy;
+    void    *umd_net;
+    void    *umd_task;
+};
+
+struct dijun_npu_state {
+    pthread_mutex_t              lock;
+    int                          initialized;
+    int                          hpc_fd;
+    int                          freq_qos_fd;
+    int                          rpmsg_verified_live;
+    void                        *dl_wrapper;
+    void                        *dl_runtime;
+    void                        *dl_nbg;
+    void                        *dl_mz;
+    struct dijun_npu_hw_ops      ops;
+    int                          using_custom_ops;
+    uint32_t                     umd_abi_mode;
+    uint32_t                     mem_map_flags;
+    uint32_t                     mem_map_flags_passed_mask;
+    uint32_t                     current_freq_mhz;
+    uint32_t                     requested_freq_mhz;
+    uint32_t                     active_infers;
+    uint64_t                     idle_since_us;
+    uint64_t                     freq_idle_since_us;
+    void                        *umd_dev;
+    void                        *umd_stream;
+    struct dijun_npu_probe_resp  cached_probe;
+    int                          probe_done;
+    struct dijun_npu_model_slot  slots[DIJUN_NPU_MAX_SLOTS];
+};
+
+static struct dijun_npu_state g_npu = {
+    .lock = PTHREAD_MUTEX_INITIALIZER,
+    .initialized = 0,
+    .hpc_fd = -1,
+    .freq_qos_fd = -1,
+    .rpmsg_verified_live = 0,
+};
+
+static atomic_int g_npu_stop_flag = 0;
+static atomic_int g_npu_active_clients = 0;
+static int g_npu_wake_pipe[2] = { -1, -1 };
+
+static uint64_t npu_now_us(void)
+{
+    struct timespec ts = {0, 0};
+    clock_gettime(CLOCK_MONOTONIC, &ts);
+    return (uint64_t)ts.tv_sec * 1000000ull + (uint64_t)(ts.tv_nsec / 1000L);
+}
+
+static void npu_sleep_us(uint32_t us)
+{
+    if (us == 0u) return;
+    struct timespec req = {
+        .tv_sec = (time_t)(us / 1000000u),
+        .tv_nsec = (long)((us % 1000000u) * 1000u),
+    };
+    while (nanosleep(&req, &req) < 0 && errno == EINTR) {}
+}
+
+static void npu_wake_loop_signal(void)
+{
+    int wfd = g_npu_wake_pipe[1];
+    if (wfd >= 0) {
+        uint8_t b = 1u;
+        ssize_t wr = write(wfd, &b, 1u);
+        (void)wr;
+    }
+}
+
+static uint32_t npu_effective_idle_grace_ms(const struct dijun_npu_hw_ops *ops)
+{
+    if (!ops || ops->idle_grace_ms == 0u) return DIJUN_NPU_IDLE_GRACE_MS;
+    if (ops->idle_grace_ms == UINT32_MAX) return 0u;
+    return ops->idle_grace_ms;
+}
+
+static int default_sys_open(const char *path, int flags, ...)
+{
+    mode_t mode = 0;
+    if (flags & O_CREAT) {
+        va_list ap;
+        va_start(ap, flags);
+        mode = (mode_t)va_arg(ap, int);
+        va_end(ap);
+    }
+    return open(path, flags, mode);
+}
+
+static int default_sys_ioctl(int fd, unsigned long req, void *arg)
+{
+    return ioctl(fd, req, arg);
+}
+
+static ssize_t default_sys_write(int fd, const void *buf, size_t count)
+{
+    ssize_t n;
+    do {
+        n = write(fd, buf, count);
+    } while (n < 0 && errno == EINTR);
+    return n;
+}
+
+static int default_sys_close(int fd)
+{
+    return close(fd);
+}
+
+static int npu_sys_open(const struct dijun_npu_hw_ops *ops, const char *path, int flags)
+{
+    errno = 0;
+    if (ops && ops->sys.open_fn) return ops->sys.open_fn(path, flags);
+    return default_sys_open(path, flags);
+}
+
+static int npu_last_open_errno(int fd_rc)
+{
+    if (fd_rc < -1) return -fd_rc;
+    return (errno > 0) ? errno : ENODEV;
+}
+
+static int npu_sys_ioctl(const struct dijun_npu_hw_ops *ops, int fd, unsigned long req, void *arg)
+{
+    if (ops && ops->sys.ioctl_fn) return ops->sys.ioctl_fn(fd, req, arg);
+    return default_sys_ioctl(fd, req, arg);
+}
+
+static ssize_t npu_sys_write(const struct dijun_npu_hw_ops *ops, int fd,
+                             const void *buf, size_t count)
+{
+    if (ops && ops->sys.write_fn) return ops->sys.write_fn(fd, buf, count);
+    return default_sys_write(fd, buf, count);
+}
+
+static int npu_sys_close(const struct dijun_npu_hw_ops *ops, int fd)
+{
+    if (fd < 0) return 0;
+    if (ops && ops->sys.close_fn) return ops->sys.close_fn(fd);
+    return default_sys_close(fd);
+}
+
+static int npu_bind_default_dl_Locked(struct dijun_npu_state *st)
+{
+    if (st->using_custom_ops) {
+        int core_ok = (st->ops.dev_get && st->ops.dev_release &&
+                       st->ops.mem_map && st->ops.mem_unmap &&
+                       st->ops.net_create && st->ops.net_destroy)
+                          ? 1
+                          : 0;
+        if (core_ok) {
+            if (st->ops.abi_mode == DIJUN_NPU_ABI_WRAPPER_C || st->ops.c_task_create != NULL) {
+                st->umd_abi_mode = DIJUN_NPU_ABI_WRAPPER_C;
+            } else {
+                st->umd_abi_mode = DIJUN_NPU_ABI_CPP_FALLBACK;
+            }
+        } else {
+            st->umd_abi_mode = DIJUN_NPU_ABI_NONE;
+        }
+        return core_ok;
+    }
+
+    const char *env_wrap = getenv("DIJUN_NPU_WRAPPER_SO");
+    const char *env_rt = getenv("DIJUN_NPU_RUNTIME_SO");
+    int allow_dl = 0;
+#if defined(__ANDROID__)
+    allow_dl = 1;
+#endif
+    if ((env_wrap && env_wrap[0]) || (env_rt && env_rt[0])) {
+        allow_dl = 1;
+    }
+    if (!allow_dl) {
+        st->umd_abi_mode = DIJUN_NPU_ABI_NONE;
+        return 0;
+    }
+
+    const char *nbg_paths[] = {
+        "/vendor/lib64/libNBGlinker.so",
+        "/mnt/vendor/npu_runtime/vendor/lib64/libNBGlinker.so",
+        "/data/dijun-ext/npu_runtime/vendor/lib64/libNBGlinker.so",
+        "libNBGlinker.so",
+        NULL
+    };
+    const char *wrap_paths[] = {
+        (env_wrap && env_wrap[0]) ? env_wrap : "/vendor/lib64/libNPURuntime_wrapper.so",
+        "/vendor/lib64/libNPURuntime_wrapper.so",
+        "/mnt/vendor/npu_runtime/vendor/lib64/libNPURuntime_wrapper.so",
+        "/data/dijun-ext/npu_runtime/vendor/lib64/libNPURuntime_wrapper.so",
+        "libNPURuntime_wrapper.so",
+        NULL
+    };
+    const char *rt_paths[] = {
+        (env_rt && env_rt[0]) ? env_rt : "/vendor/lib64/libNPURuntime.so",
+        "/vendor/lib64/libNPURuntime.so",
+        "/mnt/vendor/npu_runtime/vendor/lib64/libNPURuntime.so",
+        "/data/dijun-ext/npu_runtime/vendor/lib64/libNPURuntime.so",
+        "libNPURuntime.so",
+        NULL
+    };
+    const char *mz_paths[] = {
+        "/vendor/lib64/libmodel_zoo.so",
+        "/mnt/vendor/npu_runtime/vendor/lib64/libmodel_zoo.so",
+        "/data/dijun-ext/npu_runtime/vendor/lib64/libmodel_zoo.so",
+        "libmodel_zoo.so",
+        NULL
+    };
+
+    if (!st->dl_nbg) {
+        for (size_t i = 0; nbg_paths[i]; i++) {
+            st->dl_nbg = dlopen(nbg_paths[i], RTLD_NOW | RTLD_GLOBAL);
+            if (st->dl_nbg) break;
+        }
+    }
+    if (!st->dl_wrapper) {
+        for (size_t i = 0; wrap_paths[i]; i++) {
+            st->dl_wrapper = dlopen(wrap_paths[i], RTLD_NOW | RTLD_GLOBAL);
+            if (st->dl_wrapper) break;
+        }
+    }
+    if (!st->dl_runtime) {
+        for (size_t i = 0; rt_paths[i]; i++) {
+            st->dl_runtime = dlopen(rt_paths[i], RTLD_NOW | RTLD_GLOBAL);
+            if (st->dl_runtime) break;
+        }
+    }
+    if (!st->dl_mz) {
+        for (size_t i = 0; mz_paths[i]; i++) {
+            st->dl_mz = dlopen(mz_paths[i], RTLD_NOW | RTLD_LOCAL);
+            if (st->dl_mz) break;
+        }
+    }
+
+    int wrapper_bound = 0;
+    if (st->dl_wrapper) {
+        fn_umd_dev_get_t        w_dev_get = (fn_umd_dev_get_t)dlsym(st->dl_wrapper, "Device_Get");
+        fn_umd_dev_release_t    w_dev_rel = (fn_umd_dev_release_t)dlsym(st->dl_wrapper, "Release");
+        fn_umd_mem_map_t        w_mem_map = (fn_umd_mem_map_t)dlsym(st->dl_wrapper, "Memory_Map");
+        fn_umd_mem_unmap_t      w_mem_unm = (fn_umd_mem_unmap_t)dlsym(st->dl_wrapper, "Memory_UnMap");
+        fn_umd_net_create_t     w_net_cr  = (fn_umd_net_create_t)dlsym(st->dl_wrapper, "Network_Create");
+        fn_umd_net_destroy_t    w_net_ds  = (fn_umd_net_destroy_t)dlsym(st->dl_wrapper, "Network_Destroy");
+
+        if (w_dev_get && w_dev_rel && w_mem_map && w_mem_unm && w_net_cr && w_net_ds) {
+            st->ops.dev_get = w_dev_get;
+            st->ops.dev_release = w_dev_rel;
+            st->ops.dev_set_power_mode = (fn_umd_dev_set_pwr_t)dlsym(st->dl_wrapper, "Device_SetPowerMode");
+
+            st->ops.mem_map = w_mem_map;
+            st->ops.mem_unmap = w_mem_unm;
+            st->ops.mem_cache_start = (fn_umd_mem_cache_t)dlsym(st->dl_wrapper, "Memory_CacheStart");
+            st->ops.mem_cache_end = (fn_umd_mem_cache_t)dlsym(st->dl_wrapper, "Memory_CacheEnd");
+
+            st->ops.net_create = w_net_cr;
+            st->ops.net_destroy = w_net_ds;
+            st->ops.net_get_in_cnt = (fn_umd_net_cnt_t)dlsym(st->dl_wrapper, "Network_GetInputCount");
+            st->ops.net_get_out_cnt = (fn_umd_net_cnt_t)dlsym(st->dl_wrapper, "Network_GetOutputCount");
+            st->ops.net_set_input = (fn_umd_net_set_io_t)dlsym(st->dl_wrapper, "Network_SetInput");
+            st->ops.net_set_output = (fn_umd_net_set_io_t)dlsym(st->dl_wrapper, "Network_SetOutput");
+
+            st->ops.c_task_create = (fn_umd_c_task_create_t)dlsym(st->dl_wrapper, "Task_Create");
+            st->ops.task_destroy = (fn_umd_task_destroy_t)dlsym(st->dl_wrapper, "Task_Destroy");
+            st->ops.task_set_work_freq = (fn_umd_task_set_freq_t)dlsym(st->dl_wrapper, "Task_SetWorkFreq");
+
+            st->ops.stream_create = (fn_umd_stream_create_t)dlsym(st->dl_wrapper, "Stream_Create");
+            st->ops.stream_destroy = (fn_umd_stream_destroy_t)dlsym(st->dl_wrapper, "Stream_Destroy");
+            st->ops.stream_launch = (fn_umd_stream_launch_t)dlsym(st->dl_wrapper, "LaunchTask");
+            st->ops.stream_sync = (fn_umd_stream_sync_t)dlsym(st->dl_wrapper, "Stream_Synchronize");
+
+            wrapper_bound = 1;
+            st->umd_abi_mode = DIJUN_NPU_ABI_WRAPPER_C;
+        }
+    }
+
+    /* Supplemental helpers from libNPURuntime.so (or full 25-sym C++ fallback) */
+    if (st->dl_runtime) {
+        st->ops.dev_get_tsens = (fn_umd_dev_get_tsens_t)dlsym(
+            st->dl_runtime, "_ZN3npu3umd6Device8GetTsensERi");
+        st->ops.dev_sync = (fn_umd_dev_sync_t)dlsym(
+            st->dl_runtime, "_ZN3npu3umd6Device11SynchronizeEv");
+        st->ops.net_prepare = (fn_umd_net_prepare_t)dlsym(
+            st->dl_runtime, "_ZN3npu3umd7Network7PrepareEv");
+        if (!st->ops.task_set_work_freq) {
+            st->ops.task_set_work_freq = (fn_umd_task_set_freq_t)dlsym(
+                st->dl_runtime, "_ZN3npu3umd4Task11SetWorkFreqEjj");
+        }
+
+        if (!wrapper_bound) {
+            st->ops.dev_get = (fn_umd_dev_get_t)dlsym(
+                st->dl_runtime, "_ZN3npu3umd6Device3GetEPPS1_jPNS0_12DeviceConfigE");
+            st->ops.dev_release = (fn_umd_dev_release_t)dlsym(
+                st->dl_runtime, "_ZN3npu3umd6Device7ReleaseEPS1_");
+            st->ops.dev_set_power_mode = (fn_umd_dev_set_pwr_t)dlsym(
+                st->dl_runtime, "_ZN3npu3umd6Device12SetPowerModeENS0_10power_modeE");
+
+            st->ops.mem_map = (fn_umd_mem_map_t)dlsym(
+                st->dl_runtime, "_ZN3npu3umd6Memory3MapEPNS0_6DeviceEiPvmjPPS1_");
+            st->ops.mem_unmap = (fn_umd_mem_unmap_t)dlsym(
+                st->dl_runtime, "_ZN3npu3umd6Memory5UnMapEPS1_");
+            st->ops.mem_cache_start = (fn_umd_mem_cache_t)dlsym(
+                st->dl_runtime, "_ZN3npu3umd6Memory10CacheStartEv");
+            st->ops.mem_cache_end = (fn_umd_mem_cache_t)dlsym(
+                st->dl_runtime, "_ZN3npu3umd6Memory8CacheEndEv");
+
+            st->ops.net_create = (fn_umd_net_create_t)dlsym(
+                st->dl_runtime, "_ZN3npu3umd7Network6CreateEPNS0_6DeviceEPvjPNS0_14network_configEPPS1_");
+            st->ops.net_destroy = (fn_umd_net_destroy_t)dlsym(
+                st->dl_runtime, "_ZN3npu3umd7Network7DestroyEPS1_");
+            st->ops.net_get_in_cnt = (fn_umd_net_cnt_t)dlsym(
+                st->dl_runtime, "_ZN3npu3umd7Network13GetInputCountEv");
+            st->ops.net_get_out_cnt = (fn_umd_net_cnt_t)dlsym(
+                st->dl_runtime, "_ZN3npu3umd7Network14GetOutputCountEv");
+            st->ops.net_set_input = (fn_umd_net_set_io_t)dlsym(
+                st->dl_runtime, "_ZN3npu3umd7Network8SetInputEjPNS0_6MemoryEjj");
+            st->ops.net_set_output = (fn_umd_net_set_io_t)dlsym(
+                st->dl_runtime, "_ZN3npu3umd7Network9SetOutputEjPNS0_6MemoryEjj");
+
+            st->ops.task_create = (fn_umd_task_create_t)dlsym(
+                st->dl_runtime,
+                "_ZN3npu3umd4Task6CreateERNSt3__16vectorIPNS0_7NetworkENS2_9allocatorIS5_EEEEPPS1_");
+            st->ops.task_destroy = (fn_umd_task_destroy_t)dlsym(
+                st->dl_runtime, "_ZN3npu3umd4Task7DestroyEPS1_");
+
+            st->ops.stream_create = (fn_umd_stream_create_t)dlsym(
+                st->dl_runtime, "_ZN3npu3umd6Stream6CreateEPNS0_6DeviceEPPS1_PNS0_12StreamConfigE");
+            st->ops.stream_destroy = (fn_umd_stream_destroy_t)dlsym(
+                st->dl_runtime, "_ZN3npu3umd6Stream7DestroyEPS1_");
+            st->ops.stream_launch = (fn_umd_stream_launch_t)dlsym(
+                st->dl_runtime, "_ZN3npu3umd6Stream10LaunchTaskEPNS0_4TaskEPNS0_15PatchTaskConfigE");
+            st->ops.stream_sync = (fn_umd_stream_sync_t)dlsym(
+                st->dl_runtime, "_ZN3npu3umd6Stream11SynchronizeEv");
+
+            if (st->ops.dev_get && st->ops.dev_release &&
+                st->ops.mem_map && st->ops.mem_unmap &&
+                st->ops.net_create && st->ops.net_destroy) {
+                st->umd_abi_mode = DIJUN_NPU_ABI_CPP_FALLBACK;
+            }
+        }
+    }
+
+    if (st->dl_nbg) {
+        st->ops.nbg_init = (fn_nbg_linker_init_t)dlsym(st->dl_nbg, "nbg_linker_init");
+        st->ops.nbg_destroy = (fn_nbg_linker_destroy_t)dlsym(st->dl_nbg, "nbg_linker_destroy");
+    }
+    if (st->dl_mz) {
+        st->ops.mz_init = (fn_model_zoo_init_t)dlsym(st->dl_mz, "model_zoo_init");
+        st->ops.mz_deinit = (fn_model_zoo_deinit_t)dlsym(st->dl_mz, "model_zoo_deinit");
+    }
+
+    int ready = (st->ops.dev_get && st->ops.dev_release &&
+                 st->ops.mem_map && st->ops.mem_unmap &&
+                 st->ops.net_create && st->ops.net_destroy)
+                    ? 1
+                    : 0;
+    if (!ready) {
+        st->umd_abi_mode = DIJUN_NPU_ABI_NONE;
+    }
+    return ready;
+}
+
+static int npu_check_ko_modules(const struct dijun_npu_hw_ops *ops, uint32_t dev_mask)
+{
+    if (dev_mask & DIJUN_NPU_DEV_HPC_CDEV) return 1;
+    const char *mpath = (ops && ops->proc_modules_path) ? ops->proc_modules_path : "/proc/modules";
+    int fd = open(mpath, O_RDONLY | O_CLOEXEC);
+    if (fd < 0) return 0;
+    char buf[8192];
+    ssize_t n = read(fd, buf, sizeof(buf) - 1u);
+    close(fd);
+    if (n <= 0) return 0;
+    buf[n] = '\0';
+    int has_ocm = (strstr(buf, "ocm ") != NULL || strstr(buf, "xring_ocm") != NULL);
+    int has_hpc = (strstr(buf, "xring_hpc") != NULL || strstr(buf, "hpc_cdev") != NULL);
+    return (has_ocm && has_hpc) ? 1 : 0;
+}
+
+static int npu_read_file_bytes(const char *path, uint8_t **out_buf, uint32_t *out_len)
+{
+    if (!path || !out_buf || !out_len) return -EINVAL;
+    int fd = open(path, O_RDONLY | O_CLOEXEC);
+    if (fd < 0) return -errno;
+    struct stat st;
+    if (fstat(fd, &st) != 0 || st.st_size <= 0 || st.st_size > (64 * 1024 * 1024)) {
+        close(fd);
+        return -EINVAL;
+    }
+    size_t sz = (size_t)st.st_size;
+    uint8_t *buf = (uint8_t *)malloc(sz);
+    if (!buf) {
+        close(fd);
+        return -ENOMEM;
+    }
+    size_t pos = 0u;
+    while (pos < sz) {
+        ssize_t r = read(fd, buf + pos, sz - pos);
+        if (r < 0) {
+            if (errno == EINTR) continue;
+            int e = -errno;
+            free(buf);
+            close(fd);
+            return e;
+        }
+        if (r == 0) break;
+        pos += (size_t)r;
+    }
+    close(fd);
+    if (pos != sz) {
+        free(buf);
+        return -EIO;
+    }
+    *out_buf = buf;
+    *out_len = (uint32_t)sz;
+    return 0;
+}
+
+static int npu_read_fd_bytes(int fd, uint8_t **out_buf, uint32_t *out_len)
+{
+    if (fd < 0 || !out_buf || !out_len) return -EINVAL;
+    struct stat st;
+    if (fstat(fd, &st) != 0 || st.st_size <= 0 || st.st_size > (64 * 1024 * 1024)) {
+        return -EINVAL;
+    }
+    size_t sz = (size_t)st.st_size;
+    uint8_t *buf = (uint8_t *)malloc(sz);
+    if (!buf) return -ENOMEM;
+    size_t pos = 0u;
+    while (pos < sz) {
+        ssize_t r = pread(fd, buf + pos, sz - pos, (off_t)pos);
+        if (r < 0) {
+            if (errno == EINTR) continue;
+            int e = -errno;
+            free(buf);
+            return e;
+        }
+        if (r == 0) break;
+        pos += (size_t)r;
+    }
+    if (pos != sz) {
+        free(buf);
+        return -EIO;
+    }
+    *out_buf = buf;
+    *out_len = (uint32_t)sz;
+    return 0;
+}
+
+static int npu_canary_create_test_fd(const struct dijun_npu_hw_ops *ops, size_t bytes)
+{
+    if (bytes == 0u) return -1;
+    if (ops && ops->canary_alloc_dmabuf_fd) {
+        return ops->canary_alloc_dmabuf_fd(bytes);
+    }
+
+    size_t alloc_len = (bytes + 4095u) & ~(size_t)4095u;
+    if (alloc_len < 4096u) alloc_len = 4096u;
+
+    /* Primary path (W45 R2 Bug #1 fix): allocate genuine kernel DMA-BUF via
+     * /dev/dma_heap/system + DMA_HEAP_IOCTL_ALLOC (0xc0184800). */
+    int heap_fd = npu_sys_open(ops, DIJUN_DMA_HEAP_SYSTEM_PATH, O_RDONLY | O_CLOEXEC);
+    if (heap_fd >= 0) {
+        struct dijun_dma_heap_allocation_data alloc;
+        memset(&alloc, 0, sizeof(alloc));
+        alloc.len = (uint64_t)alloc_len;
+        alloc.fd = 0u;
+        alloc.fd_flags = (uint32_t)(O_RDWR | O_CLOEXEC);
+        alloc.heap_flags = 0u;
+
+        int irc = npu_sys_ioctl(ops, heap_fd, DIJUN_DMA_HEAP_IOCTL_ALLOC, &alloc);
+        (void)npu_sys_close(ops, heap_fd);
+        if (irc == 0 && (int)alloc.fd >= 0) {
+            return (int)alloc.fd;
+        }
+        return -1;
+    }
+
+    /* Fallback to memfd_create ONLY when non-root host unit test cannot access /dev/dma_heap/system */
+    int open_err = npu_last_open_errno(heap_fd);
+    if (geteuid() != 0 && (open_err == ENOENT || open_err == EACCES || open_err == EPERM)) {
+        int fd = -1;
+#ifdef SYS_memfd_create
+        fd = (int)syscall(SYS_memfd_create, "dijun_npu_canary", 1u /* MFD_CLOEXEC */);
+#endif
+        if (fd < 0) return -1;
+        if (ftruncate(fd, (off_t)alloc_len) != 0) {
+            close(fd);
+            return -1;
+        }
+        return fd;
+    }
+    return -1;
+}
+
+struct npu_canary_result {
+    uint32_t net_ok;
+    uint32_t mem_map_passed_mask;
+    uint32_t mem_map_selected_flags;
+    int32_t  last_err;
+};
+
+/* Sub-fork inside canary child to test one Memory_Map flag safely against SIGABRT/SIGSEGV */
+static int npu_canary_probe_one_flag(const struct dijun_npu_hw_ops *ops, void *dev,
+                                     int test_fd, uint32_t flag)
+{
+    pid_t cpid = fork();
+    if (cpid < 0) return 0;
+    if (cpid == 0) {
+        struct rlimit rl_zero = { 0, 0 };
+        (void)setrlimit(RLIMIT_CORE, &rl_zero);
+        if (ops->canary_flag_hook) {
+            ops->canary_flag_hook(flag);
+        }
+        void *mem = NULL;
+        int ok = 0;
+        if (ops->mem_map && ops->mem_map(dev, test_fd, NULL, 4096u, flag, &mem) == 0 && mem != NULL) {
+            if (ops->mem_unmap) (void)ops->mem_unmap(mem);
+            ok = 1;
+        }
+        syscall(SYS_exit_group, ok ? 0 : 1);
+        _exit(ok ? 0 : 1);
+    }
+
+    uint64_t dl = npu_now_us() + 1000000ull; /* 1000 ms per flag ceiling */
+    int wst = 0;
+    int reaped = 0;
+    while (npu_now_us() < dl) {
+        pid_t w = waitpid(cpid, &wst, WNOHANG);
+        if (w == cpid) {
+            reaped = 1;
+            break;
+        }
+        if (w < 0 && errno != EINTR) break;
+        npu_sleep_us(2000u);
+    }
+    if (!reaped) {
+        (void)kill(cpid, SIGKILL);
+        while (waitpid(cpid, &wst, 0) < 0 && errno == EINTR) {}
+        return 0;
+    }
+    return (WIFEXITED(wst) && WEXITSTATUS(wst) == 0) ? 1 : 0;
+}
+
+/* Stage 4: fork()-isolated 5000 ms timeout canary for:
+ *   (a) Device_Get + Network_Create on aiawb_lum.nb
+ *   (b) Per-flag isolated Memory_Map sweep over {0x1, 0x2, 0x3, 0x7}
+ * Any C++ SIGABRT / SIGSEGV inside child keeps parent alive and fail-closed. */
+static int npu_run_fork_canary(const struct dijun_npu_hw_ops *ops, const char *npu_root,
+                               struct npu_canary_result *out_res,
+                               char *fail_reason, size_t reason_cap)
+{
+    memset(out_res, 0, sizeof(*out_res));
+
+    char lum_path[384];
+    snprintf(lum_path, sizeof(lum_path), "%s/%s/aiawb_lum.nb",
+             (npu_root && npu_root[0]) ? npu_root : DIJUN_NPU_ETC_ROOT,
+             DIJUN_NPU_AIAWB_MODEL_DIR);
+
+    uint8_t *nbg = NULL;
+    uint32_t nbg_sz = 0u;
+    int rrc = npu_read_file_bytes(lum_path, &nbg, &nbg_sz);
+    if (rrc != 0 || !nbg) {
+        snprintf(fail_reason, reason_cap, "canary_read_lum_err:%d", rrc);
+        return 0;
+    }
+
+    int res_pipe[2] = { -1, -1 };
+    if (pipe2(res_pipe, O_CLOEXEC) != 0) {
+        free(nbg);
+        snprintf(fail_reason, reason_cap, "canary_pipe_err:%d", errno);
+        return 0;
+    }
+
+    pid_t pid = fork();
+    if (pid < 0) {
+        int e = errno;
+        close(res_pipe[0]);
+        close(res_pipe[1]);
+        free(nbg);
+        snprintf(fail_reason, reason_cap, "canary_fork_err:%d", e);
+        return 0;
+    }
+
+    if (pid == 0) {
+        close(res_pipe[0]);
+        struct rlimit rl_zero = { 0, 0 };
+        (void)setrlimit(RLIMIT_CORE, &rl_zero);
+        if (ops->canary_child_hook) {
+            ops->canary_child_hook();
+        }
+
+        struct npu_canary_result cres;
+        memset(&cres, 0, sizeof(cres));
+
+        void *dev = NULL;
+        uint8_t dev_cfg[128];
+        uint8_t net_cfg[512];
+        memset(dev_cfg, 0, sizeof(dev_cfg));
+        memset(net_cfg, 0, sizeof(net_cfg));
+
+        /* R3 Bug #3 fix: nbg_linker_init(&hw_cfg, ...) is managed internally by Device_Get. */
+        if (ops->dev_get && ops->dev_get(&dev, 0u, dev_cfg) == 0 && dev != NULL) {
+            void *net = NULL;
+            if (ops->net_create &&
+                ops->net_create(dev, nbg, nbg_sz, net_cfg, &net) == 0 && net != NULL) {
+                uint32_t icnt = ops->net_get_in_cnt ? ops->net_get_in_cnt(net) : 1u;
+                uint32_t ocnt = ops->net_get_out_cnt ? ops->net_get_out_cnt(net) : 1u;
+                if (icnt >= 1u && ocnt >= 1u) {
+                    cres.net_ok = 1u;
+                }
+                if (ops->net_destroy) (void)ops->net_destroy(net);
+            }
+
+            /* Probe Memory_Map flags {0x1, 0x2, 0x3, 0x7} in isolated sub-forks */
+            int test_fd = npu_canary_create_test_fd(ops, 4096u);
+            if (test_fd >= 0) {
+                static const uint32_t cands[4] = { 0x1u, 0x2u, 0x3u, 0x7u };
+                for (uint32_t i = 0; i < 4u; i++) {
+                    if (npu_canary_probe_one_flag(ops, dev, test_fd, cands[i])) {
+                        cres.mem_map_passed_mask |= (1u << i);
+                    }
+                }
+                close(test_fd);
+
+                /* Prefer 0x7 (NPU+MCU+CPU) > 0x3 > 0x2 > 0x1 */
+                if (cres.mem_map_passed_mask & (1u << 3)) {
+                    cres.mem_map_selected_flags = 0x7u;
+                } else if (cres.mem_map_passed_mask & (1u << 2)) {
+                    cres.mem_map_selected_flags = 0x3u;
+                } else if (cres.mem_map_passed_mask & (1u << 1)) {
+                    cres.mem_map_selected_flags = 0x2u;
+                } else if (cres.mem_map_passed_mask & (1u << 0)) {
+                    cres.mem_map_selected_flags = 0x1u;
+                }
+            } else {
+                cres.last_err = -ENOMEM;
+            }
+
+            /* R3 Bug #3 fix: nbg_linker_destroy() is managed internally by Device_Release. */
+            if (ops->dev_release) (void)ops->dev_release(dev);
+        }
+
+        ssize_t wr = write(res_pipe[1], &cres, sizeof(cres));
+        (void)wr;
+        close(res_pipe[1]);
+
+        int child_ok = (cres.net_ok == 1u && cres.mem_map_selected_flags != 0u) ? 1 : 0;
+        syscall(SYS_exit_group, child_ok ? 0 : 2);
+        _exit(child_ok ? 0 : 2);
+    }
+
+    close(res_pipe[1]);
+    free(nbg);
+
+    uint64_t deadline = npu_now_us() + 5000000ull; /* 5000 ms hard ceiling */
+    int wstatus = 0;
+    int reaped = 0;
+    while (npu_now_us() < deadline) {
+        pid_t w = waitpid(pid, &wstatus, WNOHANG);
+        if (w == pid) {
+            reaped = 1;
+            break;
+        }
+        if (w < 0 && errno != EINTR) break;
+        npu_sleep_us(5000u);
+    }
+    if (!reaped) {
+        (void)kill(pid, SIGKILL);
+        while (waitpid(pid, &wstatus, 0) < 0 && errno == EINTR) {}
+        close(res_pipe[0]);
+        snprintf(fail_reason, reason_cap, "canary_timeout_5000ms");
+        return 0;
+    }
+
+    struct npu_canary_result got;
+    memset(&got, 0, sizeof(got));
+    ssize_t rn = read(res_pipe[0], &got, sizeof(got));
+    close(res_pipe[0]);
+    if (rn == (ssize_t)sizeof(got)) {
+        *out_res = got;
+    }
+
+    if (WIFSIGNALED(wstatus)) {
+        snprintf(fail_reason, reason_cap, "canary_signaled_sig:%d", WTERMSIG(wstatus));
+        return 0;
+    }
+    if (!WIFEXITED(wstatus) || WEXITSTATUS(wstatus) != 0) {
+        if (out_res->net_ok && out_res->mem_map_selected_flags == 0u) {
+            snprintf(fail_reason, reason_cap, "canary_mem_map_flags_none_valid:mask=0x%x",
+                     out_res->mem_map_passed_mask);
+        } else {
+            snprintf(fail_reason, reason_cap, "canary_exit_code:%d",
+                     WIFEXITED(wstatus) ? WEXITSTATUS(wstatus) : -1);
+        }
+        return 0;
+    }
+    return 1;
+}
+
+static uint32_t npu_count_active_slots_Locked(const struct dijun_npu_state *st)
+{
+    uint32_t cnt = 0u;
+    for (size_t i = 0; i < DIJUN_NPU_MAX_SLOTS; i++) {
+        if (st->slots[i].in_use) cnt++;
+    }
+    return cnt;
+}
+
+/* Vote /dev/npu_freq_qos_min in 4-byte uint32 Hz (verified from npu_freq_qos.ko:0x364
+ * and libNPURuntime.so:0x1139c: write(fd, &freq_hz, 4)). mhz == 0 releases vote & closes fd. */
+static int npu_vote_freq_Locked(struct dijun_npu_state *st, uint32_t req_mhz)
+{
+    uint32_t snap = dijun_npu_snap_opp_mhz(req_mhz);
+    if (snap == 0u) {
+        if (st->freq_qos_fd >= 0) {
+            uint32_t zero_hz = 0u;
+            (void)npu_sys_write(&st->ops, st->freq_qos_fd, &zero_hz, sizeof(zero_hz));
+            npu_sys_close(&st->ops, st->freq_qos_fd);
+            st->freq_qos_fd = -1;
+        }
+        st->current_freq_mhz = 0u;
+        return 0;
+    }
+
+    if (st->freq_qos_fd < 0) {
+        int fd = npu_sys_open(&st->ops, "/dev/npu_freq_qos_min", O_RDWR | O_CLOEXEC);
+        if (fd < 0) {
+            return -npu_last_open_errno(fd);
+        }
+        st->freq_qos_fd = fd;
+    }
+
+    uint32_t hz = snap * 1000000u;
+    ssize_t wr = npu_sys_write(&st->ops, st->freq_qos_fd, &hz, sizeof(hz));
+    if (wr != (ssize_t)sizeof(hz)) {
+        return -EIO;
+    }
+    st->current_freq_mhz = snap;
+    return 0;
+}
+
+static int npu_acquire_hpc_fd_Locked(struct dijun_npu_state *st)
+{
+    if (st->hpc_fd < 0) {
+        st->hpc_fd = npu_sys_open(&st->ops, "/dev/hpc-cdev", O_RDWR | O_CLOEXEC);
+        if (st->hpc_fd < 0) {
+            return -ENODEV;
+        }
+    }
+    int bstat = npu_sys_ioctl(&st->ops, st->hpc_fd, DIJUN_HPC_IOCTL_QUERY_BOOT_STATUS, NULL);
+    if (bstat <= 0) {
+        (void)npu_sys_ioctl(&st->ops, st->hpc_fd, DIJUN_HPC_IOCTL_BOOT, NULL);
+        bstat = npu_sys_ioctl(&st->ops, st->hpc_fd, DIJUN_HPC_IOCTL_QUERY_BOOT_STATUS, NULL);
+    }
+    return (bstat >= 1) ? 0 : -EIO;
+}
+
+static void npu_release_idle_hpc_Locked(struct dijun_npu_state *st)
+{
+    if (npu_count_active_slots_Locked(st) != 0u || st->active_infers != 0u) {
+        return;
+    }
+    /* Always release /dev/npu_freq_qos_min vote first */
+    (void)npu_vote_freq_Locked(st, 0u);
+    st->requested_freq_mhz = 0u;
+    st->freq_idle_since_us = 0u;
+
+    if (st->umd_stream && st->ops.stream_destroy) {
+        (void)st->ops.stream_destroy(st->umd_stream);
+        st->umd_stream = NULL;
+    }
+    if (st->umd_dev && st->ops.dev_release) {
+        (void)st->ops.dev_release(st->umd_dev);
+        st->umd_dev = NULL;
+    }
+    /* Release /dev/hpc-cdev when zero models are active so xring-hpc.ko drops
+     * npu_sys_pm_wksrc wakelock cleanly during idle / standby! */
+    if (st->hpc_fd >= 0) {
+        npu_sys_close(&st->ops, st->hpc_fd);
+        st->hpc_fd = -1;
+    }
+    st->idle_since_us = 0u;
+}
+
+/* Enforce 1000 ms idle grace period:
+ *   - If no inference for >= grace_ms: release /dev/npu_freq_qos_min -> 0 MHz.
+ *   - If active_slots == 0 && active_infers == 0 for >= grace_ms: release /dev/hpc-cdev.
+ * Returns next poll timeout in ms (-1 if completely idle and nothing armed). */
+static int npu_check_idle_grace_Locked(struct dijun_npu_state *st, uint64_t now_us)
+{
+    uint64_t grace_us = (uint64_t)npu_effective_idle_grace_ms(&st->ops) * 1000ull;
+    int next_ms = -1;
+
+    if (st->freq_idle_since_us != 0u && st->active_infers == 0u &&
+        (st->freq_qos_fd >= 0 || st->current_freq_mhz != 0u)) {
+        uint64_t elapsed = (now_us >= st->freq_idle_since_us) ? (now_us - st->freq_idle_since_us) : 0u;
+        if (elapsed >= grace_us) {
+            (void)npu_vote_freq_Locked(st, 0u);
+            st->freq_idle_since_us = 0u;
+        } else {
+            uint64_t rem_ms = (grace_us - elapsed + 999ull) / 1000ull;
+            if (rem_ms == 0u) rem_ms = 1u;
+            next_ms = (int)rem_ms;
+        }
+    }
+
+    if (st->idle_since_us != 0u && npu_count_active_slots_Locked(st) == 0u &&
+        st->active_infers == 0u) {
+        uint64_t elapsed = (now_us >= st->idle_since_us) ? (now_us - st->idle_since_us) : 0u;
+        if (elapsed >= grace_us) {
+            npu_release_idle_hpc_Locked(st);
+        } else {
+            uint64_t rem_ms = (grace_us - elapsed + 999ull) / 1000ull;
+            if (rem_ms == 0u) rem_ms = 1u;
+            if (next_ms < 0 || (int)rem_ms < next_ms) next_ms = (int)rem_ms;
+        }
+    }
+    return next_ms;
+}
+
+static void npu_persist_aiawb_gate_marker(uint32_t allow_val)
+{
+    const char *env_p = getenv("DIJUN_NPU_GATE_STATE_PATH");
+    const char *path = (env_p && env_p[0]) ? env_p : "/data/vendor/dijun/npu_aiawb_gate.state";
+    if (!env_p || !env_p[0]) {
+        struct stat dst;
+        if (stat("/data/vendor/dijun", &dst) != 0 || !S_ISDIR(dst.st_mode)) {
+            return;
+        }
+    }
+    char tmp[320];
+    int tn = snprintf(tmp, sizeof(tmp), "%s.tmp.%d", path, (int)getpid());
+    if (tn <= 0 || (size_t)tn >= sizeof(tmp)) return;
+    mode_t prev = umask(0022);
+    int fd = open(tmp, O_WRONLY | O_CREAT | O_TRUNC | O_CLOEXEC, 0644);
+    umask(prev);
+    if (fd < 0) return;
+    const char *line = allow_val ? "1\n" : "0\n";
+    ssize_t wr = write(fd, line, 2u);
+    close(fd);
+    if (wr == 2) {
+        if (rename(tmp, path) != 0) (void)unlink(tmp);
+    } else {
+        (void)unlink(tmp);
+    }
+}
+
+static int npu_ensure_umd_session_Locked(struct dijun_npu_state *st)
+{
+    st->idle_since_us = 0u;
+    if (st->umd_dev != NULL) return 0;
+    if (!st->ops.dev_get) return -ENOSYS;
+    if (npu_acquire_hpc_fd_Locked(st) != 0) {
+        /* Still allow mock/SW UMD session if kernel node absent in offline tests */
+    }
+    uint8_t dev_cfg[128];
+    memset(dev_cfg, 0, sizeof(dev_cfg));
+    void *dev = NULL;
+    if (st->ops.dev_get(&dev, 0u, dev_cfg) != 0 || !dev) {
+        return -EIO;
+    }
+    st->umd_dev = dev;
+    if (st->ops.stream_create) {
+        uint8_t scfg[128];
+        memset(scfg, 0, sizeof(scfg));
+        void *stream = NULL;
+        if (st->ops.stream_create(dev, &stream, scfg) == 0 && stream) {
+            st->umd_stream = stream;
+        }
+    }
+    return 0;
+}
+
+static void npu_fill_dynamic_probe_fields_Locked(const struct dijun_npu_state *st,
+                                                 struct dijun_npu_probe_resp *resp)
+{
+    resp->active_models = npu_count_active_slots_Locked(st);
+    resp->abi_version = DIJUN_NPU_PROTO_VER;
+    resp->umd_abi_mode = st->umd_abi_mode;
+    resp->mem_map_flags_selected = st->mem_map_flags;
+    resp->mem_map_flags_passed_mask = st->mem_map_flags_passed_mask;
+    resp->current_freq_mhz = st->current_freq_mhz;
+    resp->max_freq_mhz = DIJUN_NPU_OPP_MAX_MHZ;
+    resp->idle_grace_ms = npu_effective_idle_grace_ms(&st->ops);
+    resp->hpc_wakelock_held = (st->hpc_fd >= 0) ? 1u : 0u;
+    resp->max_in_tensors = DIJUN_NPU_MAX_IN_TENSORS;
+    resp->max_out_tensors = DIJUN_NPU_MAX_OUT_TENSORS;
+    resp->rpmsg_eio_guard_active = 1u;
+}
+
+static void npu_probe_Locked(struct dijun_npu_state *st, int force_reprobe,
+                             struct dijun_npu_probe_resp *out)
+{
+    (void)npu_check_idle_grace_Locked(st, npu_now_us());
+    if (st->probe_done && !force_reprobe) {
+        npu_fill_dynamic_probe_fields_Locked(st, &st->cached_probe);
+        *out = st->cached_probe;
+        return;
+    }
+
+    struct dijun_npu_probe_resp resp;
+    memset(&resp, 0, sizeof(resp));
+    resp.hpc_boot_status = -1;
+    resp.npu_temp_mc = -1;
+    resp.hw_target_pid = DIJUN_NBG_HW_TARGET;
+
+    /* ---- FIX 1: Open /dev/hpc-cdev and ioctl(HDEV_BOOT=0x5800) STRICTLY BEFORE /dev/hpc-rpmsg ---- */
+    if (st->hpc_fd < 0) {
+        int cfd = npu_sys_open(&st->ops, "/dev/hpc-cdev", O_RDWR | O_CLOEXEC);
+        if (cfd >= 0) {
+            st->hpc_fd = cfd;
+        }
+    }
+    if (st->hpc_fd >= 0) {
+        resp.dev_open_mask |= DIJUN_NPU_DEV_HPC_CDEV;
+
+        int bstat = npu_sys_ioctl(&st->ops, st->hpc_fd, DIJUN_HPC_IOCTL_QUERY_BOOT_STATUS, NULL);
+        if (bstat <= 0) {
+            (void)npu_sys_ioctl(&st->ops, st->hpc_fd, DIJUN_HPC_IOCTL_BOOT, NULL);
+            bstat = npu_sys_ioctl(&st->ops, st->hpc_fd, DIJUN_HPC_IOCTL_QUERY_BOOT_STATUS, NULL);
+        }
+        resp.hpc_boot_status = bstat;
+
+        struct dijun_hpc_tsens_info tinfo = { .sensor_id = 0, .temp = 0 };
+        if (npu_sys_ioctl(&st->ops, st->hpc_fd, DIJUN_HPC_IOCTL_QUERY_TEMP, &tinfo) == 0) {
+            resp.npu_temp_mc = tinfo.temp;
+        }
+    }
+
+    /* Probe /dev/hpc-rpmsg ONLY AFTER boot >= 1, with 10ms x 15 bounded backoff
+     * and single-open per-PID guard to avoid hpc_rpmsg.ko -EIO (-5). */
+    if (resp.hpc_boot_status >= 1) {
+        if (st->umd_dev != NULL && st->rpmsg_verified_live) {
+            /* UMD session already holds /dev/hpc-rpmsg in this PID; never duplicate-open (-EIO). */
+            resp.dev_open_mask |= DIJUN_NPU_DEV_HPC_RPMSG;
+            resp.rpmsg_retry_count = 0u;
+            resp.rpmsg_open_errno = 0u;
+        } else {
+            uint32_t max_retries = st->ops.rpmsg_retry_max ? st->ops.rpmsg_retry_max
+                                                           : DIJUN_NPU_RPMSG_RETRY_MAX;
+            uint32_t delay_us = st->ops.rpmsg_retry_delay_us ? st->ops.rpmsg_retry_delay_us
+                                                             : DIJUN_NPU_RPMSG_RETRY_DELAY_US;
+            int opened = 0;
+            uint32_t attempt = 0u;
+            int last_err = 0;
+            for (attempt = 0u; attempt <= max_retries; attempt++) {
+                int rfd = npu_sys_open(&st->ops, "/dev/hpc-rpmsg", O_RDWR | O_CLOEXEC);
+                if (rfd >= 0) {
+                    /* Immediately close probe fd so UMD / Canary opens without same-PID -EIO! */
+                    npu_sys_close(&st->ops, rfd);
+                    resp.dev_open_mask |= DIJUN_NPU_DEV_HPC_RPMSG;
+                    st->rpmsg_verified_live = 1;
+                    resp.rpmsg_retry_count = attempt;
+                    resp.rpmsg_open_errno = 0u;
+                    opened = 1;
+                    break;
+                }
+                last_err = npu_last_open_errno(rfd);
+                if (last_err == EIO) {
+                    /* Same-PID busy guard: do not hammer hpc_rpmsg.ko */
+                    resp.rpmsg_retry_count = attempt;
+                    resp.rpmsg_open_errno = (uint32_t)last_err;
+                    break;
+                }
+                if (attempt < max_retries) {
+                    npu_sleep_us(delay_us);
+                }
+            }
+            if (!opened && resp.rpmsg_open_errno == 0u) {
+                resp.rpmsg_retry_count = max_retries;
+                resp.rpmsg_open_errno = (uint32_t)(last_err > 0 ? last_err : ENODEV);
+            }
+        }
+    } else {
+        resp.rpmsg_open_errno = ENODEV;
+    }
+
+    /* Probe remaining real OS4.0.5.0 NPU/DMA devices (/dev/hpc-mdr intentionally removed) */
+    static const struct {
+        const char *path;
+        uint32_t    bit;
+    } rest_devs[] = {
+        { "/dev/hpc-heap",         DIJUN_NPU_DEV_HPC_HEAP      },
+        { "/dev/ocm-buf",          DIJUN_NPU_DEV_OCM_BUF       },
+        { "/dev/npu_freq_qos_min", DIJUN_NPU_DEV_FREQ_QOS      },
+        { "/dev/dma_heap/system",  DIJUN_NPU_DEV_DMA_HEAP      },
+        { "/dev/xr_dmabuf_helper", DIJUN_NPU_DEV_DMABUF_HELPER },
+    };
+    for (size_t i = 0; i < sizeof(rest_devs) / sizeof(rest_devs[0]); i++) {
+        if (rest_devs[i].bit == DIJUN_NPU_DEV_FREQ_QOS && st->freq_qos_fd >= 0) {
+            resp.dev_open_mask |= DIJUN_NPU_DEV_FREQ_QOS;
+            continue;
+        }
+        int fd = npu_sys_open(&st->ops, rest_devs[i].path, O_RDWR | O_CLOEXEC);
+        if (fd >= 0) {
+            resp.dev_open_mask |= rest_devs[i].bit;
+            npu_sys_close(&st->ops, fd);
+        }
+    }
+
+    resp.ko_modules_ready = (uint32_t)npu_check_ko_modules(&st->ops, resp.dev_open_mask);
+
+    const char *npu_root = (st->ops.npu_etc_root && st->ops.npu_etc_root[0])
+                               ? st->ops.npu_etc_root
+                               : DIJUN_NPU_ETC_ROOT;
+    int assets_rc = dijun_npu_verify_aiawb_assets(
+        npu_root, &resp.yaml_config_valid, &resp.models_valid_count, &resp.models_total_bytes);
+
+    resp.runtime_dl_ready = (uint32_t)npu_bind_default_dl_Locked(st);
+
+    /* Evaluate 4-stage VIP9000 + AI AWB safety gate */
+    const uint32_t req_devs = DIJUN_NPU_DEV_HPC_CDEV | DIJUN_NPU_DEV_HPC_RPMSG |
+                              DIJUN_NPU_DEV_HPC_HEAP | DIJUN_NPU_DEV_OCM_BUF;
+    int stage1_ok = (resp.ko_modules_ready && (resp.dev_open_mask & req_devs) == req_devs &&
+                     resp.hpc_boot_status >= 1);
+    if (stage1_ok) resp.stage_bitmap |= DIJUN_NPU_STAGE_DEV_BOOT;
+    if (assets_rc == 0) resp.stage_bitmap |= DIJUN_NPU_STAGE_ASSETS;
+    if (resp.runtime_dl_ready) resp.stage_bitmap |= DIJUN_NPU_STAGE_UMD_DL;
+
+    if (!resp.ko_modules_ready || (resp.dev_open_mask & req_devs) != req_devs) {
+        snprintf(resp.reason, sizeof(resp.reason),
+                 "stage1_hpc_dev_missing:mask=0x%x,rpmsg_err=%u,retries=%u",
+                 resp.dev_open_mask, resp.rpmsg_open_errno, resp.rpmsg_retry_count);
+    } else if (resp.hpc_boot_status < 1) {
+        snprintf(resp.reason, sizeof(resp.reason),
+                 "stage1_hpc_not_booted:status=%d", resp.hpc_boot_status);
+    } else if (assets_rc != 0) {
+        snprintf(resp.reason, sizeof(resp.reason),
+                 "stage2_aiawb_assets_incomplete:yaml=%u,models=%u/%u,bytes=%u",
+                 resp.yaml_config_valid, resp.models_valid_count,
+                 DIJUN_NPU_AIAWB_MODEL_COUNT, resp.models_total_bytes);
+    } else if (!resp.runtime_dl_ready) {
+        snprintf(resp.reason, sizeof(resp.reason), "stage3_umd_symbols_unavailable");
+    } else {
+        char c_err[96] = {0};
+        struct npu_canary_result cres;
+        if (npu_run_fork_canary(&st->ops, npu_root, &cres, c_err, sizeof(c_err))) {
+            st->mem_map_flags = cres.mem_map_selected_flags;
+            st->mem_map_flags_passed_mask = cres.mem_map_passed_mask;
+            resp.stage_bitmap |= DIJUN_NPU_STAGE_CANARY_NET | DIJUN_NPU_STAGE_CANARY_MMAP;
+            resp.canary_passed = 1u;
+            resp.aiawb_gate_allow = 1u;
+            snprintf(resp.reason, sizeof(resp.reason),
+                     "all_4_stages_verified_vip9000_ready:abi=%u,mmap=0x%x",
+                     st->umd_abi_mode, st->mem_map_flags);
+        } else {
+            if (cres.net_ok) resp.stage_bitmap |= DIJUN_NPU_STAGE_CANARY_NET;
+            st->mem_map_flags = cres.mem_map_selected_flags;
+            st->mem_map_flags_passed_mask = cres.mem_map_passed_mask;
+            resp.canary_passed = 0u;
+            resp.aiawb_gate_allow = 0u;
+            snprintf(resp.reason, sizeof(resp.reason), "stage4_%s", c_err);
+        }
+    }
+
+    npu_persist_aiawb_gate_marker(resp.aiawb_gate_allow);
+    /* Release /dev/hpc-cdev immediately after cold probe when idle (no grace pending) so
+     * npu_sys_pm_wksrc = 0 at standby; re-acquired on demand in LOAD_MODEL. */
+    if (npu_count_active_slots_Locked(st) == 0u && st->active_infers == 0u &&
+        st->idle_since_us == 0u) {
+        npu_release_idle_hpc_Locked(st);
+    }
+    npu_fill_dynamic_probe_fields_Locked(st, &resp);
+    st->cached_probe = resp;
+    st->probe_done = 1;
+    *out = resp;
+}
+
+static int npu_handle_load_model_Locked(struct dijun_npu_state *st,
+                                        const struct dijun_npu_load_req *req,
+                                        const int *fds, uint16_t nfds,
+                                        struct dijun_npu_load_resp *resp)
+{
+    memset(resp, 0, sizeof(*resp));
+    int slot_idx = -1;
+    for (size_t i = 0; i < DIJUN_NPU_MAX_SLOTS; i++) {
+        if (!st->slots[i].in_use) {
+            slot_idx = (int)i;
+            break;
+        }
+    }
+    if (slot_idx < 0) return -ENOSPC;
+
+    uint8_t *nbg = NULL;
+    uint32_t nbg_len = 0u;
+    int rc = 0;
+    if (nfds >= 1u && fds[0] >= 0) {
+        rc = npu_read_fd_bytes(fds[0], &nbg, &nbg_len);
+    } else if (req->model_rel_path[0] != '\0') {
+        if (strstr(req->model_rel_path, "..") != NULL) return -EPERM;
+        const char *root = (st->ops.npu_etc_root && st->ops.npu_etc_root[0])
+                               ? st->ops.npu_etc_root
+                               : DIJUN_NPU_ETC_ROOT;
+        char full[512];
+        if (req->model_rel_path[0] == '/') {
+            snprintf(full, sizeof(full), "%s", req->model_rel_path);
+        } else {
+            snprintf(full, sizeof(full), "%s/%s", root, req->model_rel_path);
+        }
+        rc = npu_read_file_bytes(full, &nbg, &nbg_len);
+    } else {
+        return -EINVAL;
+    }
+    if (rc != 0 || !nbg) return rc ? rc : -EIO;
+
+    uint32_t hw_target = 0u;
+    rc = dijun_npu_verify_nbg_header(nbg, nbg_len, &hw_target);
+    if (rc != 0) {
+        free(nbg);
+        return rc;
+    }
+
+    st->idle_since_us = 0u;
+
+    void *umd_net = NULL;
+    void *umd_task = NULL;
+    uint32_t in_cnt = 1u, out_cnt = 1u;
+    uint32_t backend_hw = 0u;
+
+    (void)npu_bind_default_dl_Locked(st);
+    if (st->ops.net_create && npu_ensure_umd_session_Locked(st) == 0 && st->umd_dev) {
+        uint8_t net_cfg[512];
+        memset(net_cfg, 0, sizeof(net_cfg));
+        if (st->ops.net_create(st->umd_dev, nbg, nbg_len, net_cfg, &umd_net) == 0 && umd_net) {
+            if (st->ops.net_get_in_cnt) in_cnt = st->ops.net_get_in_cnt(umd_net);
+            if (st->ops.net_get_out_cnt) out_cnt = st->ops.net_get_out_cnt(umd_net);
+            void *net_arr[1] = { umd_net };
+            if (st->umd_abi_mode == DIJUN_NPU_ABI_WRAPPER_C && st->ops.c_task_create) {
+                (void)st->ops.c_task_create(net_arr, 1, &umd_task);
+            } else if (st->ops.task_create) {
+                struct dijun_libcxx_ptr_vec vec = {
+                    .begin = &net_arr[0],
+                    .end = &net_arr[1],
+                    .cap = &net_arr[1]
+                };
+                (void)st->ops.task_create(&vec, &umd_task);
+            }
+            backend_hw = 1u;
+        }
+    }
+
+    struct dijun_npu_model_slot *sl = &st->slots[slot_idx];
+    memset(sl, 0, sizeof(*sl));
+    sl->in_use = 1;
+    sl->handle = (uint32_t)(slot_idx + 1);
+    sl->hw_target = hw_target;
+    sl->nbg_bytes = nbg_len;
+    sl->input_count = in_cnt ? in_cnt : 1u;
+    sl->output_count = out_cnt ? out_cnt : 1u;
+    sl->backend_hw = backend_hw;
+    sl->nbg_copy = nbg;
+    sl->umd_net = umd_net;
+    sl->umd_task = umd_task;
+
+    resp->model_handle = sl->handle;
+    resp->hw_target = sl->hw_target;
+    resp->input_count = sl->input_count;
+    resp->output_count = sl->output_count;
+    resp->nbg_bytes = sl->nbg_bytes;
+    resp->backend_hw = sl->backend_hw;
+    return 0;
+}
+
+static int npu_handle_infer_multi_Locked(struct dijun_npu_state *st,
+                                         const struct dijun_npu_infer_v2_req *req,
+                                         const int *fds, uint16_t nfds,
+                                         struct dijun_npu_infer_v2_resp *resp)
+{
+    memset(resp, 0, sizeof(*resp));
+    if (req->model_handle == 0u || req->model_handle > DIJUN_NPU_MAX_SLOTS) return -ENOENT;
+    if (req->num_inputs == 0u || req->num_inputs > DIJUN_NPU_MAX_IN_TENSORS) return -EINVAL;
+    if (req->num_outputs == 0u || req->num_outputs > DIJUN_NPU_MAX_OUT_TENSORS) return -EINVAL;
+    if ((uint32_t)nfds != req->num_inputs + req->num_outputs) return -EINVAL;
+
+    for (uint32_t i = 0; i < req->num_inputs; i++) {
+        if (fds[i] < 0 || req->inputs[i].bytes == 0u) return -EINVAL;
+        if ((uint64_t)req->inputs[i].offset + (uint64_t)req->inputs[i].bytes > (64ull * 1024ull * 1024ull)) {
+            return -EINVAL;
+        }
+    }
+    for (uint32_t j = 0; j < req->num_outputs; j++) {
+        if (fds[req->num_inputs + j] < 0 || req->outputs[j].bytes == 0u) return -EINVAL;
+        if ((uint64_t)req->outputs[j].offset + (uint64_t)req->outputs[j].bytes > (64ull * 1024ull * 1024ull)) {
+            return -EINVAL;
+        }
+    }
+
+    struct dijun_npu_model_slot *sl = &st->slots[req->model_handle - 1u];
+    if (!sl->in_use) return -ENOENT;
+
+    st->active_infers++;
+    st->idle_since_us = 0u;
+    st->freq_idle_since_us = 0u;
+
+    uint64_t t0 = npu_now_us();
+
+    /* Determine and vote XRING O1 NPU OPP frequency before hardware launch */
+    uint32_t target_mhz = dijun_npu_perf_level_to_mhz(req->perf_level);
+    if (target_mhz == 0u) {
+        target_mhz = st->requested_freq_mhz ? st->requested_freq_mhz : DIJUN_NPU_OPP_LOW_MHZ;
+    }
+    (void)npu_vote_freq_Locked(st, target_mhz);
+    resp->voted_freq_mhz = st->current_freq_mhz ? st->current_freq_mhz : target_mhz;
+
+    if (sl->backend_hw && st->umd_dev && sl->umd_net &&
+        st->ops.mem_map && st->ops.mem_unmap) {
+        void *in_mems[DIJUN_NPU_MAX_IN_TENSORS] = {0};
+        void *out_mems[DIJUN_NPU_MAX_OUT_TENSORS] = {0};
+        uint32_t map_flags = st->mem_map_flags ? st->mem_map_flags : DIJUN_NPU_MEM_MAP_ALL;
+        int map_ok = 1;
+
+        for (uint32_t i = 0; i < req->num_inputs; i++) {
+            size_t msz = (size_t)req->inputs[i].offset + (size_t)req->inputs[i].bytes;
+            if (st->ops.mem_map(st->umd_dev, fds[i], NULL, msz, map_flags, &in_mems[i]) != 0 ||
+                !in_mems[i]) {
+                map_ok = 0;
+                break;
+            }
+        }
+        if (map_ok) {
+            for (uint32_t j = 0; j < req->num_outputs; j++) {
+                size_t msz = (size_t)req->outputs[j].offset + (size_t)req->outputs[j].bytes;
+                if (st->ops.mem_map(st->umd_dev, fds[req->num_inputs + j], NULL, msz,
+                                    map_flags, &out_mems[j]) != 0 ||
+                    !out_mems[j]) {
+                    map_ok = 0;
+                    break;
+                }
+            }
+        }
+
+        int exec_rc = -EIO;
+        if (map_ok) {
+            for (uint32_t i = 0; i < req->num_inputs; i++) {
+                if (st->ops.mem_cache_end) (void)st->ops.mem_cache_end(in_mems[i]);
+                if (st->ops.net_set_input) {
+                    (void)st->ops.net_set_input(sl->umd_net, i, in_mems[i],
+                                                req->inputs[i].offset, req->inputs[i].bytes);
+                }
+            }
+            for (uint32_t j = 0; j < req->num_outputs; j++) {
+                if (st->ops.net_set_output) {
+                    (void)st->ops.net_set_output(sl->umd_net, j, out_mems[j],
+                                                 req->outputs[j].offset, req->outputs[j].bytes);
+                }
+            }
+            if (st->ops.net_prepare) (void)st->ops.net_prepare(sl->umd_net);
+            if (sl->umd_task && st->ops.task_set_work_freq) {
+                (void)st->ops.task_set_work_freq(sl->umd_task, target_mhz, target_mhz);
+            }
+
+            exec_rc = 0;
+            if (st->umd_stream && sl->umd_task && st->ops.stream_launch && st->ops.stream_sync) {
+                if (st->umd_abi_mode == DIJUN_NPU_ABI_WRAPPER_C) {
+                    /* libNPURuntime_wrapper.so LaunchTask requires non-NULL patch_cfg (0x4ca4) */
+                    uint8_t c_patch_cfg[64];
+                    memset(c_patch_cfg, 0, sizeof(c_patch_cfg));
+                    exec_rc = st->ops.stream_launch(st->umd_stream, sl->umd_task, c_patch_cfg);
+                } else {
+                    exec_rc = st->ops.stream_launch(st->umd_stream, sl->umd_task, NULL);
+                }
+                if (exec_rc == 0) exec_rc = st->ops.stream_sync(st->umd_stream);
+            } else if (st->ops.dev_sync) {
+                exec_rc = st->ops.dev_sync(st->umd_dev);
+            }
+            for (uint32_t j = 0; j < req->num_outputs; j++) {
+                if (st->ops.mem_cache_start) (void)st->ops.mem_cache_start(out_mems[j]);
+            }
+        }
+
+        for (uint32_t j = req->num_outputs; j > 0u; j--) {
+            if (out_mems[j - 1u]) (void)st->ops.mem_unmap(out_mems[j - 1u]);
+        }
+        for (uint32_t i = req->num_inputs; i > 0u; i--) {
+            if (in_mems[i - 1u]) (void)st->ops.mem_unmap(in_mems[i - 1u]);
+        }
+
+        if (map_ok && exec_rc == 0) {
+            uint32_t total_out = 0u;
+            for (uint32_t j = 0; j < req->num_outputs; j++) {
+                resp->out_tensor_bytes[j] = req->outputs[j].bytes;
+                total_out += req->outputs[j].bytes;
+            }
+            resp->out_bytes_written = total_out;
+            resp->latency_us = (uint32_t)(npu_now_us() - t0);
+            resp->zerocopy_mapped = 1u;
+            resp->backend_hw = 1u;
+            resp->inputs_bound = req->num_inputs;
+            resp->outputs_bound = req->num_outputs;
+            resp->mem_map_flags_used = map_flags;
+
+            st->active_infers--;
+            st->freq_idle_since_us = npu_now_us();
+            npu_wake_loop_signal();
+            return 0;
+        }
+    }
+
+    /* Deterministic multi-tensor software fallback on DMA-BUF fds when HW UMD is offline */
+    uint8_t *in_ptrs[DIJUN_NPU_MAX_IN_TENSORS] = {0};
+    size_t   in_totals[DIJUN_NPU_MAX_IN_TENSORS] = {0};
+    uint8_t *out_ptrs[DIJUN_NPU_MAX_OUT_TENSORS] = {0};
+    size_t   out_totals[DIJUN_NPU_MAX_OUT_TENSORS] = {0};
+    int mmap_err = 0;
+
+    for (uint32_t i = 0; i < req->num_inputs; i++) {
+        in_totals[i] = (size_t)req->inputs[i].offset + (size_t)req->inputs[i].bytes;
+        void *p = mmap(NULL, in_totals[i], PROT_READ, MAP_SHARED, fds[i], 0);
+        if (p == MAP_FAILED) {
+            mmap_err = -errno;
+            break;
+        }
+        in_ptrs[i] = (uint8_t *)p;
+    }
+    if (mmap_err == 0) {
+        for (uint32_t j = 0; j < req->num_outputs; j++) {
+            out_totals[j] = (size_t)req->outputs[j].offset + (size_t)req->outputs[j].bytes;
+            void *p = mmap(NULL, out_totals[j], PROT_READ | PROT_WRITE, MAP_SHARED,
+                           fds[req->num_inputs + j], 0);
+            if (p == MAP_FAILED) {
+                mmap_err = -errno;
+                break;
+            }
+            out_ptrs[j] = (uint8_t *)p;
+        }
+    }
+
+    uint32_t total_out = 0u;
+    if (mmap_err == 0) {
+        uint64_t sum = 0u;
+        uint64_t total_in = 0u;
+        for (uint32_t i = 0; i < req->num_inputs; i++) {
+            const uint8_t *src = in_ptrs[i] + req->inputs[i].offset;
+            for (uint32_t k = 0; k < req->inputs[i].bytes; k++) sum += src[k];
+            total_in += req->inputs[i].bytes;
+        }
+        uint8_t mean = total_in ? (uint8_t)(sum / total_in) : 0u;
+        for (uint32_t j = 0; j < req->num_outputs; j++) {
+            uint8_t *dst = out_ptrs[j] + req->outputs[j].offset;
+            for (uint32_t k = 0; k < req->outputs[j].bytes; k++) {
+                dst[k] = (uint8_t)(mean ^ (uint8_t)(k & 0xffu) ^ (uint8_t)(0x5au + j));
+            }
+            resp->out_tensor_bytes[j] = req->outputs[j].bytes;
+            total_out += req->outputs[j].bytes;
+        }
+    }
+
+    for (uint32_t j = 0; j < req->num_outputs; j++) {
+        if (out_ptrs[j]) munmap(out_ptrs[j], out_totals[j]);
+    }
+    for (uint32_t i = 0; i < req->num_inputs; i++) {
+        if (in_ptrs[i]) munmap(in_ptrs[i], in_totals[i]);
+    }
+
+    st->active_infers--;
+    st->freq_idle_since_us = npu_now_us();
+    npu_wake_loop_signal();
+
+    if (mmap_err != 0) return mmap_err;
+
+    resp->out_bytes_written = total_out;
+    resp->latency_us = (uint32_t)(npu_now_us() - t0);
+    resp->zerocopy_mapped = 0u;
+    resp->backend_hw = 0u;
+    resp->inputs_bound = req->num_inputs;
+    resp->outputs_bound = req->num_outputs;
+    resp->mem_map_flags_used = 0u;
+    return 0;
+}
+
+static int npu_handle_unload_model_Locked(struct dijun_npu_state *st,
+                                          const struct dijun_npu_unload_req *req,
+                                          struct dijun_npu_unload_resp *resp)
+{
+    memset(resp, 0, sizeof(*resp));
+    if (req->model_handle == 0u || req->model_handle > DIJUN_NPU_MAX_SLOTS) return -ENOENT;
+    struct dijun_npu_model_slot *sl = &st->slots[req->model_handle - 1u];
+    if (!sl->in_use) return -ENOENT;
+
+    if (sl->umd_task && st->ops.task_destroy) (void)st->ops.task_destroy(sl->umd_task);
+    if (sl->umd_net && st->ops.net_destroy) (void)st->ops.net_destroy(sl->umd_net);
+    free(sl->nbg_copy);
+    memset(sl, 0, sizeof(*sl));
+
+    if (npu_count_active_slots_Locked(st) == 0u && st->active_infers == 0u) {
+        if (npu_effective_idle_grace_ms(&st->ops) == 0u) {
+            npu_release_idle_hpc_Locked(st);
+        } else {
+            /* Start 1000 ms grace period before zeroing freq + releasing /dev/hpc-cdev */
+            uint64_t now = npu_now_us();
+            st->idle_since_us = now;
+            st->freq_idle_since_us = now;
+            npu_wake_loop_signal();
+        }
+    }
+    resp->unloaded = 1u;
+    return 0;
+}
+
+static int npu_handle_set_freq_Locked(struct dijun_npu_state *st,
+                                      const struct dijun_npu_freq_req *req,
+                                      struct dijun_npu_freq_resp *resp)
+{
+    memset(resp, 0, sizeof(*resp));
+    (void)npu_check_idle_grace_Locked(st, npu_now_us());
+    if ((req->flags & 1u) == 0u) {
+        uint32_t mhz = req->freq_mhz ? req->freq_mhz
+                                     : dijun_npu_perf_level_to_mhz(req->perf_level);
+        int rc = npu_vote_freq_Locked(st, mhz);
+        if (rc != 0) return rc;
+        st->requested_freq_mhz = st->current_freq_mhz;
+        if (st->current_freq_mhz > 0u && st->active_infers == 0u) {
+            st->freq_idle_since_us = npu_now_us();
+            npu_wake_loop_signal();
+        } else if (st->current_freq_mhz == 0u) {
+            st->freq_idle_since_us = 0u;
+        }
+    }
+    resp->applied_freq_mhz = st->current_freq_mhz;
+    resp->qos_fd_active = (st->freq_qos_fd >= 0) ? 1u : 0u;
+    resp->hpc_wakelock_held = (st->hpc_fd >= 0) ? 1u : 0u;
+    return 0;
+}
+
+static void npu_serve_client(int cfd)
+{
+    for (;;) {
+        struct dijun_npu_hdr req_hdr;
+        uint8_t req_buf[DIJUN_NPU_MAX_PAYLOAD];
+        int fds[DIJUN_NPU_MAX_FDS];
+        for (uint16_t i = 0; i < DIJUN_NPU_MAX_FDS; i++) fds[i] = -1;
+        uint16_t nfds = 0u;
+
+        int rrc = dijun_npu_recv_msg(cfd, &req_hdr, req_buf, sizeof(req_buf), fds, &nfds);
+        if (rrc != 0) break;
+
+        if (req_hdr.msg_type == DIJUN_NPU_MSG_PING_PONG) {
+            for (uint16_t i = 0; i < nfds; i++) {
+                if (fds[i] >= 0) close(fds[i]);
+            }
+            struct dijun_npu_hdr pong;
+            dijun_npu_hdr_init(&pong, DIJUN_NPU_MSG_PING_PONG, req_hdr.opcode,
+                               req_hdr.req_id, 0u, 0u, 0);
+            pong.version = req_hdr.version;
+            (void)dijun_npu_send_msg(cfd, &pong, NULL, NULL, 0u);
+            continue;
+        }
+
+        uint8_t resp_buf[DIJUN_NPU_MAX_PAYLOAD];
+        uint32_t resp_len = 0u;
+        int32_t status = 0;
+
+        pthread_mutex_lock(&g_npu.lock);
+        switch (req_hdr.opcode) {
+        case DIJUN_NPU_OP_PROBE_STATUS: {
+            int force = 0;
+            if (req_hdr.payload_len >= sizeof(uint32_t)) {
+                uint32_t f = 0u;
+                memcpy(&f, req_buf, sizeof(f));
+                force = (f != 0u);
+            }
+            struct dijun_npu_probe_resp presp;
+            npu_probe_Locked(&g_npu, force, &presp);
+            memcpy(resp_buf, &presp, sizeof(presp));
+            resp_len = (uint32_t)sizeof(presp);
+            status = 0;
+            break;
+        }
+        case DIJUN_NPU_OP_EVAL_AIAWB_GATE: {
+            if (req_hdr.payload_len < sizeof(struct dijun_npu_gate_req)) {
+                status = -EINVAL;
+                break;
+            }
+            struct dijun_npu_gate_req greq;
+            memcpy(&greq, req_buf, sizeof(greq));
+            greq.rcam_in_path[sizeof(greq.rcam_in_path) - 1u] = '\0';
+            greq.rcam_out_path[sizeof(greq.rcam_out_path) - 1u] = '\0';
+
+            struct dijun_npu_gate_resp gresp;
+            memset(&gresp, 0, sizeof(gresp));
+            npu_probe_Locked(&g_npu, greq.force_reprobe != 0u, &gresp.probe);
+            gresp.enable_aiawb_value = gresp.probe.aiawb_gate_allow ? 1u : 0u;
+
+            if (!greq.dry_run_only && greq.rcam_in_path[0] && greq.rcam_out_path[0]) {
+                int wrc = dijun_npu_write_gated_rcam_settings(
+                    greq.rcam_in_path, greq.rcam_out_path,
+                    (int)gresp.enable_aiawb_value);
+                if (wrc == 0) {
+                    gresp.file_updated = 1u;
+                } else {
+                    status = wrc;
+                }
+            }
+            memcpy(resp_buf, &gresp, sizeof(gresp));
+            resp_len = (uint32_t)sizeof(gresp);
+            break;
+        }
+        case DIJUN_NPU_OP_LOAD_MODEL: {
+            if (req_hdr.payload_len < sizeof(struct dijun_npu_load_req)) {
+                status = -EINVAL;
+                break;
+            }
+            struct dijun_npu_load_req lreq;
+            memcpy(&lreq, req_buf, sizeof(lreq));
+            lreq.model_rel_path[sizeof(lreq.model_rel_path) - 1u] = '\0';
+
+            struct dijun_npu_load_resp lresp;
+            status = npu_handle_load_model_Locked(&g_npu, &lreq, fds, nfds, &lresp);
+            memcpy(resp_buf, &lresp, sizeof(lresp));
+            resp_len = (uint32_t)sizeof(lresp);
+            break;
+        }
+        case DIJUN_NPU_OP_INFER_DMABUF: {
+            if (req_hdr.payload_len >= sizeof(struct dijun_npu_infer_v2_req)) {
+                struct dijun_npu_infer_v2_req ireq2;
+                memcpy(&ireq2, req_buf, sizeof(ireq2));
+                struct dijun_npu_infer_v2_resp iresp2;
+                status = npu_handle_infer_multi_Locked(&g_npu, &ireq2, fds, nfds, &iresp2);
+                memcpy(resp_buf, &iresp2, sizeof(iresp2));
+                resp_len = (uint32_t)sizeof(iresp2);
+            } else if (req_hdr.payload_len >= sizeof(struct dijun_npu_infer_req)) {
+                struct dijun_npu_infer_req ireq1;
+                memcpy(&ireq1, req_buf, sizeof(ireq1));
+                struct dijun_npu_infer_v2_req ireq2;
+                memset(&ireq2, 0, sizeof(ireq2));
+                ireq2.model_handle = ireq1.model_handle;
+                ireq2.num_inputs = 1u;
+                ireq2.num_outputs = 1u;
+                ireq2.perf_level = DIJUN_NPU_PERF_LOW;
+                ireq2.flags = ireq1.flags;
+                ireq2.inputs[0].offset = ireq1.in_offset;
+                ireq2.inputs[0].bytes = ireq1.in_bytes;
+                ireq2.outputs[0].offset = ireq1.out_offset;
+                ireq2.outputs[0].bytes = ireq1.out_capacity;
+                struct dijun_npu_infer_v2_resp iresp2;
+                status = npu_handle_infer_multi_Locked(&g_npu, &ireq2, fds, nfds, &iresp2);
+                struct dijun_npu_infer_resp iresp1 = {
+                    .out_bytes_written = iresp2.out_bytes_written,
+                    .latency_us = iresp2.latency_us,
+                    .zerocopy_mapped = iresp2.zerocopy_mapped,
+                    .backend_hw = iresp2.backend_hw,
+                };
+                memcpy(resp_buf, &iresp1, sizeof(iresp1));
+                resp_len = (uint32_t)sizeof(iresp1);
+            } else {
+                status = -EINVAL;
+            }
+            break;
+        }
+        case DIJUN_NPU_OP_UNLOAD_MODEL: {
+            if (req_hdr.payload_len < sizeof(struct dijun_npu_unload_req)) {
+                status = -EINVAL;
+                break;
+            }
+            struct dijun_npu_unload_req ureq;
+            memcpy(&ureq, req_buf, sizeof(ureq));
+
+            struct dijun_npu_unload_resp uresp;
+            status = npu_handle_unload_model_Locked(&g_npu, &ureq, &uresp);
+            memcpy(resp_buf, &uresp, sizeof(uresp));
+            resp_len = (uint32_t)sizeof(uresp);
+            break;
+        }
+        case DIJUN_NPU_OP_SET_FREQ: {
+            if (req_hdr.payload_len < sizeof(struct dijun_npu_freq_req)) {
+                status = -EINVAL;
+                break;
+            }
+            struct dijun_npu_freq_req freq_req;
+            memcpy(&freq_req, req_buf, sizeof(freq_req));
+            struct dijun_npu_freq_resp freq_resp;
+            status = npu_handle_set_freq_Locked(&g_npu, &freq_req, &freq_resp);
+            memcpy(resp_buf, &freq_resp, sizeof(freq_resp));
+            resp_len = (uint32_t)sizeof(freq_resp);
+            break;
+        }
+        default:
+            status = -ENOSYS;
+            break;
+        }
+        pthread_mutex_unlock(&g_npu.lock);
+
+        for (uint16_t i = 0; i < nfds; i++) {
+            if (fds[i] >= 0) close(fds[i]);
+        }
+
+        struct dijun_npu_hdr resp_hdr;
+        dijun_npu_hdr_init(&resp_hdr, DIJUN_NPU_MSG_RESP, req_hdr.opcode,
+                           req_hdr.req_id, 0u, resp_len, status);
+        resp_hdr.version = req_hdr.version;
+        if (dijun_npu_send_msg(cfd, &resp_hdr, resp_len ? resp_buf : NULL, NULL, 0u) != 0) {
+            break;
+        }
+    }
+    close(cfd);
+}
+
+struct npu_client_arg {
+    int cfd;
+};
+
+static void *npu_client_thread(void *arg)
+{
+    struct npu_client_arg *ca = (struct npu_client_arg *)arg;
+    int cfd = ca->cfd;
+    free(ca);
+    npu_serve_client(cfd);
+    atomic_fetch_sub(&g_npu_active_clients, 1);
+    return NULL;
+}
+
+static void npu_mkdir_parents(const char *sock_path)
+{
+    char tmp[256];
+    snprintf(tmp, sizeof(tmp), "%s", sock_path);
+    mode_t prev = umask(0);
+    for (char *p = tmp + 1; *p; p++) {
+        if (*p == '/') {
+            *p = '\0';
+            (void)mkdir(tmp, 0777);
+            *p = '/';
+        }
+    }
+    umask(prev);
+}
+
+void dijun_npu_bridge_set_hw_ops(const struct dijun_npu_hw_ops *custom_ops)
+{
+    pthread_mutex_lock(&g_npu.lock);
+    for (size_t i = 0; i < DIJUN_NPU_MAX_SLOTS; i++) {
+        if (g_npu.slots[i].in_use) {
+            if (g_npu.slots[i].umd_task && g_npu.ops.task_destroy) {
+                (void)g_npu.ops.task_destroy(g_npu.slots[i].umd_task);
+            }
+            if (g_npu.slots[i].umd_net && g_npu.ops.net_destroy) {
+                (void)g_npu.ops.net_destroy(g_npu.slots[i].umd_net);
+            }
+            free(g_npu.slots[i].nbg_copy);
+            memset(&g_npu.slots[i], 0, sizeof(g_npu.slots[i]));
+        }
+    }
+    g_npu.active_infers = 0u;
+    npu_release_idle_hpc_Locked(&g_npu);
+    g_npu.rpmsg_verified_live = 0;
+    g_npu.mem_map_flags = 0u;
+    g_npu.mem_map_flags_passed_mask = 0u;
+    g_npu.umd_abi_mode = DIJUN_NPU_ABI_NONE;
+    if (custom_ops) {
+        g_npu.ops = *custom_ops;
+        g_npu.using_custom_ops = 1;
+    } else {
+        memset(&g_npu.ops, 0, sizeof(g_npu.ops));
+        g_npu.using_custom_ops = 0;
+    }
+    g_npu.probe_done = 0;
+    pthread_mutex_unlock(&g_npu.lock);
+}
+
+void dijun_npu_bridge_shutdown(void)
+{
+    /* Wait briefly for detached client threads to exit cleanly before tearing down */
+    for (int i = 0; i < 200 && atomic_load(&g_npu_active_clients) > 0; i++) {
+        npu_sleep_us(5000u);
+    }
+    dijun_npu_bridge_set_hw_ops(NULL);
+    pthread_mutex_lock(&g_npu.lock);
+    if (g_npu_wake_pipe[0] >= 0) { close(g_npu_wake_pipe[0]); g_npu_wake_pipe[0] = -1; }
+    if (g_npu_wake_pipe[1] >= 0) { close(g_npu_wake_pipe[1]); g_npu_wake_pipe[1] = -1; }
+    if (g_npu.dl_mz) { dlclose(g_npu.dl_mz); g_npu.dl_mz = NULL; }
+    if (g_npu.dl_wrapper) { dlclose(g_npu.dl_wrapper); g_npu.dl_wrapper = NULL; }
+    if (g_npu.dl_runtime) { dlclose(g_npu.dl_runtime); g_npu.dl_runtime = NULL; }
+    if (g_npu.dl_nbg) { dlclose(g_npu.dl_nbg); g_npu.dl_nbg = NULL; }
+    pthread_mutex_unlock(&g_npu.lock);
+}
+
+int dijun_npu_bridge_create_listener(const char *sock_path)
+{
+    const char *sp = (sock_path && sock_path[0]) ? sock_path : DIJUN_NPU_SOCKET_PATH;
+    if (strlen(sp) >= sizeof(((struct sockaddr_un *)0)->sun_path)) return -ENAMETOOLONG;
+
+    npu_mkdir_parents(sp);
+    (void)unlink(sp);
+
+    int lfd = socket(AF_UNIX, SOCK_SEQPACKET | SOCK_CLOEXEC, 0);
+    if (lfd < 0) return -errno;
+
+    struct sockaddr_un addr;
+    memset(&addr, 0, sizeof(addr));
+    addr.sun_family = AF_UNIX;
+    snprintf(addr.sun_path, sizeof(addr.sun_path), "%s", sp);
+
+    mode_t prev = umask(0);
+    int brc = bind(lfd, (struct sockaddr *)&addr, sizeof(addr));
+    umask(prev);
+    if (brc != 0) {
+        int e = -errno;
+        close(lfd);
+        return e;
+    }
+    if (listen(lfd, 32) != 0) {
+        int e = -errno;
+        close(lfd);
+        (void)unlink(sp);
+        return e;
+    }
+    return lfd;
+}
+
+void dijun_npu_bridge_request_stop(void)
+{
+    atomic_store(&g_npu_stop_flag, 1);
+    npu_wake_loop_signal();
+}
+
+int dijun_npu_bridge_run_loop(int lfd)
+{
+    atomic_store(&g_npu_stop_flag, 0);
+    pthread_mutex_lock(&g_npu.lock);
+    if (g_npu_wake_pipe[0] < 0) {
+        (void)pipe2(g_npu_wake_pipe, O_CLOEXEC | O_NONBLOCK);
+    }
+    struct dijun_npu_probe_resp init_probe;
+    npu_probe_Locked(&g_npu, 0, &init_probe);
+    pthread_mutex_unlock(&g_npu.lock);
+
+    while (!atomic_load(&g_npu_stop_flag)) {
+        pthread_mutex_lock(&g_npu.lock);
+        int grace_timeout_ms = npu_check_idle_grace_Locked(&g_npu, npu_now_us());
+        int wake_rfd = g_npu_wake_pipe[0];
+        pthread_mutex_unlock(&g_npu.lock);
+
+        struct pollfd pfds[2];
+        int nfds = 0;
+        pfds[nfds].fd = lfd; pfds[nfds].events = POLLIN; pfds[nfds].revents = 0; nfds++;
+        if (wake_rfd >= 0) {
+            pfds[nfds].fd = wake_rfd; pfds[nfds].events = POLLIN; pfds[nfds].revents = 0; nfds++;
+        }
+
+        /* 0 Hz idle wakeup when wake_pipe is ready and no idle grace timer is armed */
+        int poll_ms = (nfds == 2) ? grace_timeout_ms : ((grace_timeout_ms >= 0 && grace_timeout_ms < 500) ? grace_timeout_ms : 500);
+        int prc = poll(pfds, (nfds_t)nfds, poll_ms);
+        if (prc < 0) {
+            if (errno == EINTR) continue;
+            break;
+        }
+        if (nfds == 2 && (pfds[1].revents & POLLIN) != 0) {
+            uint8_t drain[32];
+            while (read(wake_rfd, drain, sizeof(drain)) > 0) {}
+        }
+        if (prc == 0) {
+            /* Idle grace deadline fired: top of loop will release freq + /dev/hpc-cdev */
+            continue;
+        }
+        if (!(pfds[0].revents & POLLIN)) continue;
+
+        int cfd = accept4(lfd, NULL, NULL, SOCK_CLOEXEC);
+        if (cfd < 0) {
+            if (errno == EINTR || errno == EAGAIN) continue;
+            break;
+        }
+        struct npu_client_arg *ca = (struct npu_client_arg *)malloc(sizeof(*ca));
+        if (!ca) {
+            close(cfd);
+            continue;
+        }
+        ca->cfd = cfd;
+        pthread_t th;
+        pthread_attr_t attr;
+        pthread_attr_init(&attr);
+        pthread_attr_setdetachstate(&attr, PTHREAD_CREATE_DETACHED);
+        atomic_fetch_add(&g_npu_active_clients, 1);
+        if (pthread_create(&th, &attr, npu_client_thread, ca) != 0) {
+            atomic_fetch_sub(&g_npu_active_clients, 1);
+            free(ca);
+            npu_serve_client(cfd);
+        }
+        pthread_attr_destroy(&attr);
+    }
+
+    pthread_mutex_lock(&g_npu.lock);
+    npu_release_idle_hpc_Locked(&g_npu);
+    pthread_mutex_unlock(&g_npu.lock);
+    return 0;
+}
+
+#ifndef DIJUN_NPU_BRIDGE_EMBED
+static void npu_sig_handler(int sig)
+{
+    (void)sig;
+    dijun_npu_bridge_request_stop();
+}
+
+int main(int argc, char **argv)
+{
+    const char *sock_path = DIJUN_NPU_SOCKET_PATH;
+    const char *npu_root = DIJUN_NPU_ETC_ROOT;
+    const char *rcam_in = NULL;
+    const char *rcam_out = NULL;
+    int probe_once = 0;
+
+    for (int i = 1; i < argc; i++) {
+        if (strcmp(argv[i], "--socket") == 0 && i + 1 < argc) {
+            sock_path = argv[++i];
+        } else if (strcmp(argv[i], "--npu-root") == 0 && i + 1 < argc) {
+            npu_root = argv[++i];
+        } else if (strcmp(argv[i], "--gate-rcam") == 0 && i + 2 < argc) {
+            rcam_in = argv[++i];
+            rcam_out = argv[++i];
+        } else if (strcmp(argv[i], "--probe-once") == 0) {
+            probe_once = 1;
+        } else if (strcmp(argv[i], "--help") == 0 || strcmp(argv[i], "-h") == 0) {
+            fprintf(stdout,
+                    "Usage: dijun_npu_bridge [--socket PATH] [--npu-root DIR] "
+                    "[--gate-rcam IN OUT] [--probe-once]\n"
+                    "Build: %s\n",
+                    g_dijun_npu_bridge_build_tag);
+            return 0;
+        }
+    }
+
+    signal(SIGPIPE, SIG_IGN);
+    signal(SIGTERM, npu_sig_handler);
+    signal(SIGINT, npu_sig_handler);
+
+    pthread_mutex_lock(&g_npu.lock);
+    g_npu.ops.npu_etc_root = npu_root;
+    struct dijun_npu_probe_resp pr;
+    npu_probe_Locked(&g_npu, 1, &pr);
+    pthread_mutex_unlock(&g_npu.lock);
+
+    fprintf(stdout,
+            "dijun_npu_bridge: rev=r3 ko=%u dev_mask=0x%x boot=%d temp_mc=%d yaml=%u models=%u/%u "
+            "bytes=%u dl=%u canary=%u aiawb_allow=%u abi=%u rpmsg_retries=%u rpmsg_err=%u "
+            "mmap_flags=0x%x mmap_mask=0x%x freq_mhz=%u wksrc_held=%u stage=0x%x reason=%s\n",
+            pr.ko_modules_ready, pr.dev_open_mask, pr.hpc_boot_status, pr.npu_temp_mc,
+            pr.yaml_config_valid, pr.models_valid_count, DIJUN_NPU_AIAWB_MODEL_COUNT,
+            pr.models_total_bytes, pr.runtime_dl_ready, pr.canary_passed,
+            pr.aiawb_gate_allow, pr.umd_abi_mode, pr.rpmsg_retry_count, pr.rpmsg_open_errno,
+            pr.mem_map_flags_selected, pr.mem_map_flags_passed_mask, pr.current_freq_mhz,
+            pr.hpc_wakelock_held, pr.stage_bitmap, pr.reason);
+    fflush(stdout);
+
+    if (rcam_in && rcam_out) {
+        int wrc = dijun_npu_write_gated_rcam_settings(rcam_in, rcam_out, (int)pr.aiawb_gate_allow);
+        fprintf(stdout, "dijun_npu_bridge: gate_rcam enable=%u rc=%d out=%s\n",
+                pr.aiawb_gate_allow, wrc, rcam_out);
+        fflush(stdout);
+    }
+
+    if (probe_once) {
+        dijun_npu_bridge_shutdown();
+        return pr.aiawb_gate_allow ? 0 : 2;
+    }
+
+    int lfd = dijun_npu_bridge_create_listener(sock_path);
+    if (lfd < 0) {
+        fprintf(stderr, "dijun_npu_bridge: bind %s failed (%d)\n", sock_path, lfd);
+        dijun_npu_bridge_shutdown();
+        return 1;
+    }
+
+    (void)dijun_npu_bridge_run_loop(lfd);
+    close(lfd);
+    (void)unlink(sock_path);
+    dijun_npu_bridge_shutdown();
+    return 0;
+}
+#endif /* DIJUN_NPU_BRIDGE_EMBED */

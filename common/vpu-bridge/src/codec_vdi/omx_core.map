@@ -1,0 +1,16 @@
+{
+  global:
+    OMX_Init;
+    OMX_Deinit;
+    OMX_ComponentNameEnum;
+    OMX_GetHandle;
+    OMX_FreeHandle;
+    OMX_GetComponentsOfRole;
+    OMX_GetRolesOfComponent;
+    OMX_SetupTunnel;
+    OMX_GetContentPipe;
+    dijun_vpu_omx_pop_rpu;
+    __cfi_check;
+  local:
+    *;
+};

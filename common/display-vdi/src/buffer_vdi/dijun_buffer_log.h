@@ -1,0 +1,424 @@
+#pragma once
+
+#include <atomic>
+#include <cerrno>
+#include <cstdarg>
+#include <cstdio>
+#include <cstdlib>
+#include <cstring>
+#include <fcntl.h>
+#include <sched.h>
+#include <sys/stat.h>
+#include <time.h>
+#include <unistd.h>
+
+#ifndef DIJUN_HOST_TEST
+#include <dlfcn.h>
+#endif
+
+#ifndef DIJUN_BUF_VDI_BUILD_TAG
+#define DIJUN_BUF_VDI_BUILD_TAG "w44-dpu-d1p-impl-20261127"
+#endif
+
+#ifndef DIJUN_BUF_LOG_PRIMARY
+#ifdef DIJUN_HOST_TEST
+#define DIJUN_BUF_LOG_PRIMARY "./tmp/dijun-buffer-vdi-host-test.log"
+#else
+#define DIJUN_BUF_LOG_PRIMARY "/data/vendor/display/buffer_vdi_s2_diag.log"
+#endif
+#endif
+
+#ifndef DIJUN_BUF_LOG_FALLBACK
+#ifdef DIJUN_HOST_TEST
+#define DIJUN_BUF_LOG_FALLBACK "./tmp/dijun-buffer-vdi-host-test-fallback.log"
+#else
+#define DIJUN_BUF_LOG_FALLBACK "/data/local/tmp/buffer_vdi_s2_diag.log"
+#endif
+#endif
+
+#ifndef DIJUN_BUF_LOG_CAP_BYTES
+#define DIJUN_BUF_LOG_CAP_BYTES (256ULL * 1024ULL)
+#endif
+
+#ifndef DIJUN_BUF_LOG_MARKER_RESERVE
+#define DIJUN_BUF_LOG_MARKER_RESERVE 128ULL
+#endif
+
+namespace dijun_buf_log {
+
+inline int &LogFd()
+{
+    static int fd = -1;
+    return fd;
+}
+
+inline int &KmsgFd()
+{
+    static int fd = -1;
+    return fd;
+}
+
+inline bool &LogTried()
+{
+    static bool tried = false;
+    return tried;
+}
+
+inline bool &KmsgTried()
+{
+    static bool tried = false;
+    return tried;
+}
+
+inline bool &LogCapped()
+{
+    static bool capped = false;
+    return capped;
+}
+
+inline unsigned long long &LogBytes()
+{
+    static unsigned long long bytes = 0;
+    return bytes;
+}
+
+inline bool &ChannelBannerPending()
+{
+    static bool pending = false;
+    return pending;
+}
+
+inline char *ChannelBannerText()
+{
+    static char text[512]{};
+    return text;
+}
+
+inline std::atomic<uint64_t> &FallbackCount()
+{
+    static std::atomic<uint64_t> count{0};
+    return count;
+}
+
+inline std::atomic<bool> &IdentityEmitted()
+{
+    static std::atomic<bool> emitted{false};
+    return emitted;
+}
+
+inline std::atomic_flag &LogSpinLock()
+{
+    static std::atomic_flag lock = ATOMIC_FLAG_INIT;
+    return lock;
+}
+
+inline void LockLog()
+{
+    while (LogSpinLock().test_and_set(std::memory_order_acquire)) {
+        sched_yield();
+    }
+}
+
+inline void UnlockLog()
+{
+    LogSpinLock().clear(std::memory_order_release);
+}
+
+inline long long NowMs()
+{
+    struct timespec ts {};
+    clock_gettime(CLOCK_MONOTONIC, &ts);
+    return static_cast<long long>(ts.tv_sec) * 1000LL +
+           static_cast<long long>(ts.tv_nsec) / 1000000LL;
+}
+
+inline unsigned long long EffectiveCapBytes()
+{
+#ifdef DIJUN_HOST_TEST
+    const char *env = getenv("DIJUN_BUF_TEST_LOG_CAP_BYTES");
+    if (env && env[0] != '\0') {
+        char *end = nullptr;
+        unsigned long long v = strtoull(env, &end, 10);
+        if (end && *end == '\0' && v > DIJUN_BUF_LOG_MARKER_RESERVE) {
+            return v;
+        }
+    }
+#endif
+    return static_cast<unsigned long long>(DIJUN_BUF_LOG_CAP_BYTES);
+}
+
+inline const char *SelectPrimaryPath()
+{
+#ifdef DIJUN_HOST_TEST
+    const char *env = getenv("DIJUN_BUF_TEST_LOG_PRIMARY");
+    if (env && env[0] != '\0') {
+        return env;
+    }
+#endif
+    return DIJUN_BUF_LOG_PRIMARY;
+}
+
+inline const char *SelectFallbackPath()
+{
+#ifdef DIJUN_HOST_TEST
+    const char *env = getenv("DIJUN_BUF_TEST_LOG_FALLBACK");
+    if (env && env[0] != '\0') {
+        return env;
+    }
+#endif
+    return DIJUN_BUF_LOG_FALLBACK;
+}
+
+inline int EnsureKmsgFdLocked()
+{
+#ifndef DIJUN_HOST_TEST
+    if (!KmsgTried()) {
+        KmsgTried() = true;
+        KmsgFd() = open("/dev/kmsg", O_WRONLY | O_CLOEXEC);
+    }
+    return KmsgFd();
+#else
+    (void)KmsgTried();
+    (void)KmsgFd();
+    return -1;
+#endif
+}
+
+inline void WriteKmsgAndStderr(const char *line, int kmsgFd)
+{
+    if (!line) {
+        return;
+    }
+#ifndef DIJUN_HOST_TEST
+    if (kmsgFd >= 0) {
+        char kbuf[512];
+        int kn = snprintf(kbuf, sizeof(kbuf), "dijun buffer-vdi: %s\n", line);
+        if (kn > 0) {
+            size_t len = static_cast<size_t>(kn < static_cast<int>(sizeof(kbuf))
+                                                 ? kn
+                                                 : static_cast<int>(sizeof(kbuf)) - 1);
+            ssize_t unused = write(kmsgFd, kbuf, len);
+            (void)unused;
+        }
+    }
+#else
+    (void)kmsgFd;
+#endif
+    fprintf(stderr, "dijun buffer-vdi: %s\n", line);
+}
+
+inline int OpenLogPath(const char *path, int &errOut, unsigned long long &existingBytes)
+{
+    existingBytes = 0;
+    if (!path || path[0] == '\0') {
+        errOut = EINVAL;
+        return -1;
+    }
+    // Seccomp-safe open: never alter file permissions or ownership via syscalls
+    // (blocked by restricted media_service uid=1013 sandbox, triggers SIGSYS).
+    // Open without O_CREAT first so non-owners appending in sticky dirs do not hit
+    // protected_regular EACCES; create with mode 0666 (subject to process umask) on ENOENT,
+    // and silently degrade to kmsg/stderr if DAC/SELinux denies access.
+    int fd = open(path, O_WRONLY | O_APPEND | O_CLOEXEC);
+    if (fd < 0 && errno == ENOENT) {
+        fd = open(path, O_WRONLY | O_CREAT | O_APPEND | O_CLOEXEC, 0666);
+    }
+    if (fd < 0) {
+        errOut = errno;
+        return -1;
+    }
+    struct stat st {};
+    if (fstat(fd, &st) == 0 && S_ISREG(st.st_mode) && st.st_size > 0) {
+        existingBytes = static_cast<unsigned long long>(st.st_size);
+    }
+    return fd;
+}
+
+inline unsigned long long QueryFileSizeLocked(int fd)
+{
+    struct stat st {};
+    if (fstat(fd, &st) == 0 && S_ISREG(st.st_mode) && st.st_size >= 0) {
+        unsigned long long sz = static_cast<unsigned long long>(st.st_size);
+        if (sz > LogBytes()) {
+            LogBytes() = sz;
+        }
+        return sz;
+    }
+    return LogBytes();
+}
+
+inline void AppendFileLineLocked(const char *payload)
+{
+    int fd = LogFd();
+    if (fd < 0 || LogCapped() || !payload) {
+        return;
+    }
+    char record[768];
+    int n = snprintf(record, sizeof(record),
+                     "dijun buffer-vdi: mono_ms=%lld pid=%d uid=%d %s\n",
+                     NowMs(), static_cast<int>(getpid()), static_cast<int>(getuid()),
+                     payload);
+    if (n <= 0) {
+        return;
+    }
+    if (n >= static_cast<int>(sizeof(record))) {
+        n = static_cast<int>(sizeof(record)) - 1;
+        record[n] = '\n';
+    }
+    const unsigned long long capBytes = EffectiveCapBytes();
+    const unsigned long long curSize = QueryFileSizeLocked(fd);
+    if (curSize + static_cast<unsigned long long>(n) + DIJUN_BUF_LOG_MARKER_RESERVE > capBytes) {
+        if (curSize + DIJUN_BUF_LOG_MARKER_RESERVE <= capBytes) {
+            char marker[256];
+            int m = snprintf(marker, sizeof(marker),
+                             "dijun buffer-vdi: mono_ms=%lld pid=%d uid=%d capped=1 cap=%llu written=%llu\n",
+                             NowMs(), static_cast<int>(getpid()), static_cast<int>(getuid()),
+                             capBytes, curSize);
+            if (m > 0) {
+                size_t mlen = static_cast<size_t>(m < static_cast<int>(sizeof(marker))
+                                                      ? m
+                                                      : static_cast<int>(sizeof(marker)) - 1);
+                ssize_t w = write(fd, marker, mlen);
+                if (w > 0) {
+                    LogBytes() = curSize + static_cast<unsigned long long>(w);
+                }
+            }
+        }
+        LogCapped() = true;
+        return;
+    }
+    ssize_t w = write(fd, record, static_cast<size_t>(n));
+    if (w > 0) {
+        LogBytes() = curSize + static_cast<unsigned long long>(w);
+    }
+}
+
+inline void EnsureFileLogLocked(int kmsgFd)
+{
+    if (LogTried()) {
+        return;
+    }
+    LogTried() = true;
+
+    const char *primaryPath = SelectPrimaryPath();
+    const char *fallbackPath = SelectFallbackPath();
+
+    int primaryErr = 0;
+    int fallbackErr = 0;
+    unsigned long long existingBytes = 0;
+    bool isFallback = false;
+    const char *chosenPath = primaryPath;
+
+    int fd = OpenLogPath(primaryPath, primaryErr, existingBytes);
+    if (fd < 0) {
+        fd = OpenLogPath(fallbackPath, fallbackErr, existingBytes);
+        if (fd >= 0) {
+            isFallback = true;
+            chosenPath = fallbackPath;
+        }
+    }
+    if (fd < 0) {
+        char note[512];
+        snprintf(note, sizeof(note),
+                 "file-channel unavailable primary=%s errno=%d fallback=%s errno=%d note=keep-kmsg-stderr",
+                 primaryPath, primaryErr, fallbackPath, fallbackErr);
+        WriteKmsgAndStderr(note, kmsgFd);
+        return;
+    }
+
+    LogFd() = fd;
+    LogBytes() = existingBytes;
+    const unsigned long long capBytes = EffectiveCapBytes();
+    if (existingBytes + DIJUN_BUF_LOG_MARKER_RESERVE > capBytes) {
+        LogCapped() = true;
+        return;
+    }
+
+    if (isFallback) {
+        snprintf(ChannelBannerText(), 512,
+                 "channel=file open=fallback path=%s primary=%s errno=%d cap=%llu capped=0 mode=0666-umask seccomp_safe=1 perm_syscalls=0 rotate=append-existing existing=%llu",
+                 chosenPath, primaryPath, primaryErr, capBytes, existingBytes);
+    } else {
+        snprintf(ChannelBannerText(), 512,
+                 "channel=file open=primary path=%s cap=%llu capped=0 mode=0666-umask seccomp_safe=1 perm_syscalls=0 rotate=append-existing existing=%llu",
+                 chosenPath, capBytes, existingBytes);
+    }
+    ChannelBannerPending() = true;
+}
+
+inline void ReadBootIdPrefix(char *out, size_t outSize)
+{
+    if (!out || outSize == 0) {
+        return;
+    }
+    snprintf(out, outSize, "unknown");
+    int fd = open("/proc/sys/kernel/random/boot_id", O_RDONLY | O_CLOEXEC);
+    if (fd < 0) {
+        return;
+    }
+    char buf[64]{};
+    ssize_t n = read(fd, buf, sizeof(buf) - 1);
+    close(fd);
+    if (n >= 8) {
+        size_t copyLen = outSize - 1;
+        if (copyLen > 8) {
+            copyLen = 8;
+        }
+        memcpy(out, buf, copyLen);
+        out[copyLen] = '\0';
+    }
+}
+
+inline void LogMessage(const char *format, ...)
+{
+    char message[512];
+    va_list args;
+    va_start(args, format);
+    vsnprintf(message, sizeof(message), format, args);
+    va_end(args);
+
+    LockLog();
+    const int kmsgFd = EnsureKmsgFdLocked();
+    EnsureFileLogLocked(kmsgFd);
+    AppendFileLineLocked(message);
+    if (ChannelBannerPending()) {
+        ChannelBannerPending() = false;
+        AppendFileLineLocked(ChannelBannerText());
+    }
+    UnlockLog();
+
+    WriteKmsgAndStderr(message, kmsgFd);
+
+#ifndef DIJUN_HOST_TEST
+    using DijunHiLogPrint = void (*)(int, int, unsigned int, const char *, const char *, ...);
+    static auto print = reinterpret_cast<DijunHiLogPrint>(dlsym(RTLD_DEFAULT, "HiLogPrint"));
+    if (print) {
+        print(0, 4, 0xD002515, "DIJUN_BUFFER_VDI", "%{public}s", message);
+    }
+#endif
+}
+
+inline void EmitIdentityOnce(const char *stage)
+{
+    bool expected = false;
+    if (!IdentityEmitted().compare_exchange_strong(expected, true, std::memory_order_acq_rel)) {
+        return;
+    }
+    char bootId[16]{};
+    ReadBootIdPrefix(bootId, sizeof(bootId));
+#ifndef DIJUN_HOST_TEST
+    Dl_info dli{};
+    const void *symAddr = reinterpret_cast<const void *>(&EmitIdentityOnce);
+    const char *fname = (dladdr(symAddr, &dli) && dli.dli_fname) ? dli.dli_fname : "unknown";
+    unsigned long base = reinterpret_cast<unsigned long>(dli.dli_fbase);
+    LogMessage("vdi-build component=buffer-vdi tag=%s boot=%s stage=%s base=0x%lx path=%s",
+               DIJUN_BUF_VDI_BUILD_TAG, bootId, stage ? stage : "init", base, fname);
+#else
+    LogMessage("vdi-build component=buffer-vdi tag=%s boot=%s stage=%s",
+               DIJUN_BUF_VDI_BUILD_TAG, bootId, stage ? stage : "init");
+#endif
+}
+
+} // namespace dijun_buf_log
+
+#define DijunLog(...) ::dijun_buf_log::LogMessage(__VA_ARGS__)

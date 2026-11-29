@@ -1,0 +1,2039 @@
+// Upgraded DMA-heap buffer VDI for dijun (XRING O1) HarmonyOS 7.0 bring-up.
+// Implements the unmodified OpenHarmony IDisplayBufferVdi ABI.
+#include "idisplay_buffer_vdi.h"
+#include "dijun_buffer_log.h"
+
+#include <atomic>
+#include <cerrno>
+#include <climits>
+#include <cstddef>
+#include <cstdint>
+#include <cstdlib>
+#include <cstring>
+#include <fcntl.h>
+#include <linux/dma-buf.h>
+#include <linux/dma-heap.h>
+#include <mutex>
+#include <pthread.h>
+#include <new>
+#include <sched.h>
+#include <sys/ioctl.h>
+#include <sys/mman.h>
+#include <sys/stat.h>
+#include <sys/xattr.h>
+#include <unistd.h>
+
+namespace OHOS::HDI::Display::Buffer::V1_0 {
+namespace {
+
+constexpr int32_t OK = 0;
+constexpr int32_t FAIL = -1;
+constexpr int32_t INVALID = -3;
+constexpr int32_t UNSUPPORTED = -5; // DISPLAY_NOT_SUPPORT
+constexpr int32_t NOMEM = -6;       // DISPLAY_NOMEM
+constexpr int32_t BUSY = -7;        // DISPLAY_SYS_BUSY
+
+// OS4 mapper.xring.so Mali-G925 linear alignment contract (0x356dc..0x357ac):
+// - RGB formats: LCM(64, bytes_per_pixel) -> 64 B for 1/2/4/8 Bpp, 192 B (64 px) for 3 Bpp RGB_888
+// - Semi-planar YUV (NV12/NV21/P010/422_SP): 128 B across both Y and UV planes
+// - 3-plane YUV (I420/YV12/422_P): 256 B on Y so U/V (stride / 2) remain strictly 128 B aligned
+#ifndef DIJUN_LINEAR_STRIDE_ALIGNMENT
+#define DIJUN_LINEAR_STRIDE_ALIGNMENT 64
+#endif
+#ifndef DIJUN_YUV_SP_STRIDE_ALIGNMENT
+#define DIJUN_YUV_SP_STRIDE_ALIGNMENT 128
+#endif
+#ifndef DIJUN_YUV_PLANAR_STRIDE_ALIGNMENT
+#define DIJUN_YUV_PLANAR_STRIDE_ALIGNMENT 256
+#endif
+
+constexpr uint32_t STRIDE_ALIGNMENT = DIJUN_LINEAR_STRIDE_ALIGNMENT;
+constexpr uint32_t YUV_SP_ALIGNMENT = DIJUN_YUV_SP_STRIDE_ALIGNMENT;
+constexpr uint32_t YUV_PLANAR_ALIGNMENT = DIJUN_YUV_PLANAR_STRIDE_ALIGNMENT;
+static_assert(STRIDE_ALIGNMENT && !(STRIDE_ALIGNMENT & (STRIDE_ALIGNMENT - 1)),
+              "STRIDE_ALIGNMENT must be a power of two");
+static_assert(YUV_SP_ALIGNMENT && !(YUV_SP_ALIGNMENT & (YUV_SP_ALIGNMENT - 1)),
+              "YUV_SP_ALIGNMENT must be a power of two");
+static_assert(YUV_PLANAR_ALIGNMENT >= YUV_SP_ALIGNMENT * 2U &&
+                  !(YUV_PLANAR_ALIGNMENT & (YUV_PLANAR_ALIGNMENT - 1)),
+              "YUV_PLANAR_ALIGNMENT must keep chromaStride aligned");
+
+constexpr uint64_t MAX_SIZE = 256ULL * 1024ULL * 1024ULL;
+constexpr uint64_t PAGE_SIZE_BYTES = 4096ULL;
+constexpr uint64_t MAX_PIXEL_SIZE = MAX_SIZE - PAGE_SIZE_BYTES;
+constexpr uint32_t MAX_RESERVE_FDS = 16U;
+constexpr uint32_t MAX_RESERVE_INTS = 64U;
+constexpr uint32_t DIJUN_BH_RESERVE_MOD_MAGIC = 0x444A4D44U; // 'DJMD'
+constexpr uint32_t DIJUN_BH_RESERVE_INTS = 4U;
+
+constexpr uint64_t DIJUN_MOD_LINEAR = 0ULL;
+constexpr uint64_t DIJUN_MOD_AFBC_16x16_SPLIT_YTR = 0x0800000000000031ULL;
+constexpr uint64_t DIJUN_MOD_AFBC_16x16_SPLIT = 0x0800000000000021ULL;
+constexpr uint64_t DIJUN_MOD_AFBC_16x16_SPLIT_YTR_SPARSE = 0x0800000000000071ULL;
+constexpr uint64_t DIJUN_MOD_AFBC_16x16_SPLIT_SPARSE = 0x0800000000000061ULL;
+constexpr uint64_t DIJUN_MOD_AFBC_16x16_TILED_YTR = 0x0800000000000111ULL;
+constexpr uint64_t DIJUN_MOD_AFBC_16x16_TILED = 0x0800000000000101ULL;
+constexpr uint64_t DIJUN_MOD_AFBC_FLAG_TILED = (1ULL << 8);
+
+constexpr const char *DPU_AFBC_CONF_PRIMARY = "/data/vendor/dijun/dpu_afbc.conf";
+constexpr const char *DPU_AFBC_CONF_FALLBACK = "/data/local/tmp/dpu_afbc.conf";
+constexpr const char *XR_DMABUF_HELPER_DEV = "/dev/xr_dmabuf_helper";
+
+struct xr_heap_buffer_header {
+    long long header_size;
+};
+
+struct xr_dmabuf_helper_args {
+    int dmabuf_fd;
+    uint32_t sfd;
+    uint64_t reserved_pad8;
+    struct xr_heap_buffer_header header;
+    uint32_t scene;
+    uint32_t action;
+    uint32_t size;
+    int file_fd;
+    long long offset;
+    long long ppos;
+    uint64_t reserved_pad56;
+};
+static_assert(sizeof(xr_dmabuf_helper_args) == 64U, "xr_dmabuf_helper_args OS4 64B ABI mismatch");
+static_assert(offsetof(xr_dmabuf_helper_args, dmabuf_fd) == 0U, "dmabuf_fd offset mismatch");
+static_assert(offsetof(xr_dmabuf_helper_args, header) == 16U, "header offset mismatch");
+
+constexpr unsigned long XR_HELPER_IOCTL_HEADERSIZE_CMD =
+    _IOWR('X', 0x0, xr_dmabuf_helper_args);
+static_assert(XR_HELPER_IOCTL_HEADERSIZE_CMD == 0xC0405800UL,
+              "XR_HELPER_IOCTL_HEADERSIZE cmd mismatch");
+
+struct DpuAfbcConfig {
+    bool enabled;
+    bool scramble;
+    bool vpuAfbcEnabled;
+};
+
+#ifdef DIJUN_HOST_TEST
+std::atomic<int> g_testAfbcOverride{-1}; // -1 = read conf, 0 = force off, 1 = force on
+#endif
+
+constexpr size_t HANDLE_LOCK_BUCKETS = 64U;
+
+pthread_mutex_t &HandleBucketLock(const BufferHandle &h)
+{
+    static pthread_mutex_t buckets[HANDLE_LOCK_BUCKETS];
+    static pthread_once_t initOnce = PTHREAD_ONCE_INIT;
+    pthread_once(&initOnce, []() {
+        for (size_t i = 0; i < HANDLE_LOCK_BUCKETS; ++i) {
+            pthread_mutex_init(&buckets[i], nullptr);
+        }
+    });
+    const uintptr_t key = reinterpret_cast<uintptr_t>(&h);
+    const size_t idx = ((key >> 4) ^ (key >> 11)) & (HANDLE_LOCK_BUCKETS - 1U);
+    return buckets[idx];
+}
+
+struct BucketLockGuard {
+    pthread_mutex_t *mu;
+    explicit BucketLockGuard(pthread_mutex_t &m) : mu(&m) { pthread_mutex_lock(mu); }
+    ~BucketLockGuard() { pthread_mutex_unlock(mu); }
+    BucketLockGuard(const BucketLockGuard &) = delete;
+    BucketLockGuard &operator=(const BucketLockGuard &) = delete;
+};
+
+void AtomicCopyToShared(uint8_t *dst, const uint8_t *src, size_t len)
+{
+    for (size_t i = 0; i < len; ++i) {
+        __atomic_store_n(&dst[i], src[i], __ATOMIC_RELAXED);
+    }
+}
+
+void AtomicCopyFromShared(uint8_t *dst, const uint8_t *src, size_t len)
+{
+    for (size_t i = 0; i < len; ++i) {
+        dst[i] = __atomic_load_n(&src[i], __ATOMIC_RELAXED);
+    }
+}
+
+bool CheckedAlignUp(uint64_t value, uint64_t align, uint64_t &out)
+{
+    if (align == 0ULL || (align & (align - 1ULL)) != 0ULL) {
+        return false;
+    }
+    const uint64_t mask = align - 1ULL;
+    if (value > UINT64_MAX - mask) {
+        return false;
+    }
+    out = (value + mask) & ~mask;
+    return true;
+}
+
+bool CheckedAlignUpModulo(uint64_t value, uint64_t align, uint64_t &out)
+{
+    if (align == 0ULL) {
+        return false;
+    }
+    if ((align & (align - 1ULL)) == 0ULL) {
+        return CheckedAlignUp(value, align, out);
+    }
+    const uint64_t rem = value % align;
+    if (rem == 0ULL) {
+        out = value;
+        return true;
+    }
+    const uint64_t add = align - rem;
+    if (value > UINT64_MAX - add) {
+        return false;
+    }
+    out = value + add;
+    return true;
+}
+
+uint64_t StrideAlignForRgbBpp(unsigned bpp)
+{
+    return (bpp == 3U) ? (static_cast<uint64_t>(STRIDE_ALIGNMENT) * 3ULL)
+                       : static_cast<uint64_t>(STRIDE_ALIGNMENT);
+}
+
+// Non-colliding Android / legacy PixelFormat normalization (AUDIT-GFX-VPU-AOD §3.4):
+// Never remap colliding OHOS enums (3=RGB_565, 5=RGBX_4444, 17=BGRX_5551, 22=YCBCR_422_SP, 33=VYUY, 35=P010).
+uint32_t NormalizeLegacyPixelFormat(uint32_t format)
+{
+    switch (format) {
+        case 1U:          return 12U; // HAL_PIXEL_FORMAT_RGBA_8888 -> PIXEL_FMT_RGBA_8888
+        case 2U:          return 11U; // HAL_PIXEL_FORMAT_RGBX_8888 -> PIXEL_FMT_RGBX_8888
+        case 4U:          return 3U;  // HAL_PIXEL_FORMAT_RGB_565   -> PIXEL_FMT_RGB_565
+        case 43U:         return 34U; // HAL_PIXEL_FORMAT_RGBA_1010102 -> PIXEL_FMT_RGBA_1010102
+        case 54U:         return 35U; // HAL_PIXEL_FORMAT_YCBCR_P010 -> PIXEL_FMT_YCBCR_P010
+        case 0x32315659U: return 29U; // HAL_PIXEL_FORMAT_YV12      -> PIXEL_FMT_YCRCB_420_P
+        default:          return format;
+    }
+}
+
+constexpr uint64_t USE_CPU_READ = 1ULL << 0;
+constexpr uint64_t USE_CPU_WRITE = 1ULL << 1;
+constexpr uint64_t USE_MEM_DMA = 1ULL << 3;
+constexpr uint64_t USE_MEM_SHARE = 1ULL << 4;
+constexpr uint64_t USE_MEM_MMZ_CACHE = 1ULL << 5;
+constexpr uint64_t USE_MEM_FB = 1ULL << 6;
+constexpr uint64_t USE_ASSIGN_SIZE = 1ULL << 7;
+constexpr uint64_t USE_HW_RENDER = 1ULL << 8;
+constexpr uint64_t USE_HW_TEXTURE = 1ULL << 9;
+constexpr uint64_t USE_HW_COMPOSER = 1ULL << 10;
+constexpr uint64_t USE_CAMERA_READ = 1ULL << 12;
+constexpr uint64_t USE_CAMERA_WRITE = 1ULL << 13;
+constexpr uint64_t USE_VIDEO_ENCODER = 1ULL << 14;
+constexpr uint64_t USE_VIDEO_DECODER = 1ULL << 15;
+constexpr uint64_t USE_CPU_READ_OFTEN = 1ULL << 16;
+constexpr uint64_t USE_CPU_HW_BOTH = 1ULL << 17;
+constexpr uint64_t USE_GPU_PERFORMANCE = 1ULL << 18;
+constexpr uint64_t USE_RGB_TO_YUV = 1ULL << 19;
+constexpr uint64_t USE_AUX_MASK = (0xFULL << 20);
+constexpr uint64_t USE_DRM_REDRAW = 1ULL << 24;
+constexpr uint64_t USE_RS_INTERNAL_25 = 1ULL << 25;
+constexpr uint64_t USE_PREFER_NO_PADDING = 1ULL << 26;
+constexpr uint64_t USE_ALLOC_NO_IPC = 1ULL << 27;
+// Allow benign OpenHarmony BUFFER_USAGE_VENDOR_PRI0..PRI19 hints (bits 44..63).
+constexpr uint64_t USE_VENDOR_PRI_MASK = 0xFFFFF00000000000ULL;
+
+constexpr uint64_t SUPPORTED_USAGE =
+    USE_CPU_READ | USE_CPU_WRITE | USE_MEM_DMA | USE_MEM_SHARE |
+    USE_MEM_FB | USE_ASSIGN_SIZE | USE_HW_RENDER | USE_HW_TEXTURE |
+    USE_HW_COMPOSER | USE_CAMERA_READ | USE_CAMERA_WRITE |
+    USE_VIDEO_ENCODER | USE_VIDEO_DECODER | USE_CPU_READ_OFTEN |
+    USE_CPU_HW_BOTH | USE_GPU_PERFORMANCE | USE_RGB_TO_YUV | USE_AUX_MASK |
+    USE_DRM_REDRAW | USE_RS_INTERNAL_25 | USE_PREFER_NO_PADDING | USE_ALLOC_NO_IPC |
+    USE_VENDOR_PRI_MASK;
+
+constexpr uint64_t CPU_READ_MASK = USE_CPU_READ | USE_CPU_READ_OFTEN | USE_CPU_HW_BOTH;
+constexpr uint64_t CPU_WRITE_MASK = USE_CPU_WRITE | USE_CPU_HW_BOTH;
+constexpr uint64_t CPU_ACCESS_MASK = CPU_READ_MASK | CPU_WRITE_MASK;
+constexpr uint64_t HW_ONLY_MASK = USE_HW_RENDER | USE_HW_TEXTURE | USE_HW_COMPOSER;
+
+constexpr const char *HEAP_UNCACHED = "/dev/dma_heap/system-uncached";
+constexpr const char *HEAP_SYSTEM = "/dev/dma_heap/system";
+
+constexpr uint32_t FMT_BLOB = 38;
+constexpr uint32_t FMT_NV12 = 24;
+constexpr uint32_t FMT_RGBA_U16 = 44;
+
+constexpr uint32_t DIAG_HIGH_FREQ_LIMIT = 64U;
+std::atomic<uint32_t> gFlushLogCount{0};
+std::atomic<uint32_t> gInvalidateLogCount{0};
+std::atomic<uint32_t> gMetaLogCount{0};
+
+bool ShouldLogDiag(std::atomic<uint32_t> &counter, bool forceLog)
+{
+    if (counter.load(std::memory_order_relaxed) < DIAG_HIGH_FREQ_LIMIT) {
+        if (counter.fetch_add(1, std::memory_order_relaxed) < DIAG_HIGH_FREQ_LIMIT) {
+            return true;
+        }
+    }
+    if (forceLog) {
+        if (counter.load(std::memory_order_relaxed) < DIAG_HIGH_FREQ_LIMIT * 2U) {
+            return counter.fetch_add(1, std::memory_order_relaxed) < DIAG_HIGH_FREQ_LIMIT * 2U;
+        }
+    }
+    return false;
+}
+
+constexpr uint64_t AlignUp(uint64_t value, uint64_t align)
+{
+    return (value + align - 1ULL) & ~(align - 1ULL);
+}
+
+bool IsHwOnlyUncached(uint64_t usage)
+{
+    return (usage & HW_ONLY_MASK) != 0 && (usage & CPU_ACCESS_MASK) == 0;
+}
+
+bool HasCpuRead(uint64_t usage)
+{
+    return (usage & CPU_READ_MASK) != 0;
+}
+
+bool IsP010(uint32_t format)
+{
+    return format == 35 || format == 36; // PIXEL_FMT_YCBCR_P010, PIXEL_FMT_YCRCB_P010
+}
+
+bool IsSemiPlanar420(uint32_t format)
+{
+    return format == 24 || format == 25 || IsP010(format);
+}
+
+bool IsPlanar420(uint32_t format)
+{
+    return format == 28 || format == 29;
+}
+
+bool IsYuv420(uint32_t format)
+{
+    return IsSemiPlanar420(format) || IsPlanar420(format);
+}
+
+bool IsSemiPlanar422(uint32_t format)
+{
+    return format == 22 || format == 23;
+}
+
+bool IsPlanar422(uint32_t format)
+{
+    return format == 26 || format == 27;
+}
+
+bool IsYuv422(uint32_t format)
+{
+    return IsSemiPlanar422(format) || IsPlanar422(format);
+}
+
+bool IsYuvPlanarOrSemi(uint32_t format)
+{
+    return IsYuv420(format) || IsYuv422(format);
+}
+
+// video_processing_service requests 1D non-renderable storage using NV12 with height=1 and width=filesize.
+bool Is1dYuvStorage(uint32_t format, uint32_t height, uint64_t usage)
+{
+    return format == FMT_NV12 && height == 1U && (usage & HW_ONLY_MASK) == 0ULL;
+}
+
+unsigned BytesPerPixel(uint32_t format)
+{
+    switch (format) {
+        case 10: // PIXEL_FMT_ALPHA_8 / R8_UNORM (1 Bpp mask/glyph texture)
+            return 1;
+        case 3:  // PIXEL_FMT_RGB_565
+        case 5:  // PIXEL_FMT_RGBX_4444
+        case 6:  // PIXEL_FMT_RGBA_4444
+        case 8:  // PIXEL_FMT_RGBX_5551
+        case 9:  // PIXEL_FMT_RGBA_5551
+        case 14: // PIXEL_FMT_BGR_565
+        case 15: // PIXEL_FMT_BGRX_4444
+        case 16: // PIXEL_FMT_BGRA_4444
+        case 17: // PIXEL_FMT_BGRX_5551
+        case 18: // PIXEL_FMT_BGRA_5551
+        case 21: // PIXEL_FMT_YUV_422_I
+        case 30: // PIXEL_FMT_YUYV_422_PKG
+        case 31: // PIXEL_FMT_UYVY_422_PKG
+        case 32: // PIXEL_FMT_YVYU_422_PKG
+        case 33: // PIXEL_FMT_VYUY_422_PKG
+            return 2;
+        case 13: // PIXEL_FMT_RGB_888
+            return 3;
+        case 11: // PIXEL_FMT_RGBX_8888
+        case 12: // PIXEL_FMT_RGBA_8888
+        case 19: // PIXEL_FMT_BGRX_8888
+        case 20: // PIXEL_FMT_BGRA_8888
+        case 34: // PIXEL_FMT_RGBA_1010102
+        case 0x7FFF0001U: // DIJUN_PIXEL_FMT_ARGB_2101010
+        case 0x7FFF0002U: // DIJUN_PIXEL_FMT_BGRA_1010102
+        case 0x7FFF0003U: // DIJUN_PIXEL_FMT_RGBX_1010102
+        case 0x7FFF0004U: // DIJUN_PIXEL_FMT_BGRX_1010102
+            return 4;
+        case 39:           // PIXEL_FMT_RGBA16_FLOAT
+        case FMT_RGBA_U16: // PIXEL_FMT_RGBA_U16
+            return 8;
+        default:
+            return 0;
+    }
+}
+
+uint32_t StrideAlignForYuv(uint32_t format)
+{
+    if (IsPlanar420(format) || IsPlanar422(format)) {
+        return YUV_PLANAR_ALIGNMENT;
+    }
+    return YUV_SP_ALIGNMENT;
+}
+
+DpuAfbcConfig ParseDpuAfbcConfBuf(const char *buf, ssize_t len)
+{
+    const char *p = buf;
+    const char *end = buf + len;
+    DpuAfbcConfig cfg{false, true, false};
+
+    while (p < end) {
+        const char *lineEnd = p;
+        while (lineEnd < end && *lineEnd != '\n' && *lineEnd != '\r') {
+            ++lineEnd;
+        }
+        while (p < lineEnd && (*p == ' ' || *p == '\t')) {
+            ++p;
+        }
+        if (p < lineEnd && *p != '#') {
+            const size_t ll = static_cast<size_t>(lineEnd - p);
+            if (ll >= 8U && strncmp(p, "enable=", 7) == 0) {
+                cfg.enabled = (p[7] == '1');
+            } else if (ll >= 6U && strncmp(p, "afbc=", 5) == 0) {
+                cfg.enabled = (p[5] == '1');
+            } else if (ll >= 10U && strncmp(p, "scramble=", 9) == 0) {
+                cfg.scramble = (p[9] != '0');
+            } else if (ll >= 10U && strncmp(p, "vpu_afbc=", 9) == 0) {
+                cfg.vpuAfbcEnabled = (p[9] == '1');
+            }
+        }
+        p = lineEnd;
+        while (p < end && (*p == '\n' || *p == '\r')) {
+            ++p;
+        }
+    }
+    return cfg;
+}
+
+DpuAfbcConfig ReadDpuAfbcConfig()
+{
+    DpuAfbcConfig cfg{false, true, false};
+    bool loaded = false;
+#ifdef DIJUN_HOST_TEST
+    const char *envPath = getenv("DIJUN_DPU_AFBC_CONF_PATH");
+    if (envPath != nullptr && envPath[0] != '\0') {
+        const int efd = open(envPath, O_RDONLY | O_CLOEXEC);
+        if (efd >= 0) {
+            char ebuf[256]{};
+            const ssize_t en = read(efd, ebuf, sizeof(ebuf) - 1U);
+            close(efd);
+            if (en > 0) {
+                cfg = ParseDpuAfbcConfBuf(ebuf, en);
+            }
+            loaded = true;
+        }
+    }
+#endif
+    if (!loaded) {
+        int fd = open(DPU_AFBC_CONF_PRIMARY, O_RDONLY | O_CLOEXEC);
+        if (fd < 0) {
+            fd = open(DPU_AFBC_CONF_FALLBACK, O_RDONLY | O_CLOEXEC);
+        }
+        if (fd >= 0) {
+            char buf[256]{};
+            const ssize_t n = read(fd, buf, sizeof(buf) - 1U);
+            close(fd);
+            if (n > 0) {
+                cfg = ParseDpuAfbcConfBuf(buf, n);
+            }
+        }
+    }
+#ifdef DIJUN_HOST_TEST
+    const int ov = g_testAfbcOverride.load(std::memory_order_acquire);
+    if (ov >= 0) {
+        cfg.enabled = (ov != 0);
+    }
+#endif
+    return cfg;
+}
+
+uint64_t SelectDpuAfbcModifier(uint32_t width, uint32_t height, uint64_t usage,
+                               uint32_t format, const DpuAfbcConfig &cfg)
+{
+    format = NormalizeLegacyPixelFormat(format);
+    // Hard safety rule: ANY CPU read/write or assign-size or 1D/BLOB buffer MUST remain LINEAR (0).
+    if ((usage & CPU_ACCESS_MASK) != 0ULL || (usage & USE_ASSIGN_SIZE) != 0ULL) {
+        return DIJUN_MOD_LINEAR;
+    }
+    if (format == FMT_BLOB || Is1dYuvStorage(format, height, usage)) {
+        return DIJUN_MOD_LINEAR;
+    }
+    if (width < 16U || height < 16U || width > 16384U || height > 16384U) {
+        return DIJUN_MOD_LINEAR;
+    }
+    // Non-AFBC VPU safety gate: VC8000D/libvpudec writes LINEAR NV12/P010 unless vpu_afbc=1 is explicitly enabled.
+    if ((usage & USE_VIDEO_DECODER) != 0ULL && !cfg.vpuAfbcEnabled) {
+        return DIJUN_MOD_LINEAR;
+    }
+    const bool isGpuOrVpu = (usage & (USE_MEM_FB | USE_HW_RENDER | USE_VIDEO_DECODER)) != 0ULL;
+    const bool isScanout = (usage & (USE_HW_COMPOSER | USE_MEM_FB)) != 0ULL;
+    if (!isGpuOrVpu || !isScanout || !cfg.enabled) {
+        return DIJUN_MOD_LINEAR;
+    }
+    if (IsYuv420(format) && ((width | height) & 1U) != 0U) {
+        return DIJUN_MOD_LINEAR;
+    }
+    switch (format) {
+        case 12U: // PIXEL_FMT_RGBA_8888 (AB24)
+        case 34U: // PIXEL_FMT_RGBA_1010102 (AB30)
+            // OS4 mapper.xring.so IP cap table: GPU/DPU disable AFBC_TILED (no SC) and enable 16x16|YTR|SPLIT|SPARSE.
+            // SPLIT halves 1440w RDMA SRAM from 96 KB to 48 KB, fitting xring-drm.ko lite 64 KB (0x800*32B) budget.
+            return DIJUN_MOD_AFBC_16x16_SPLIT_YTR_SPARSE; // 0x0800000000000071
+        case 11U:        // PIXEL_FMT_RGBX_8888 (XB24)
+        case 13U:        // PIXEL_FMT_RGB_888 (BG24)
+        case 19U:        // PIXEL_FMT_BGRX_8888 (XR24)
+        case 20U:        // PIXEL_FMT_BGRA_8888 (AR24)
+        case 0x7FFF0001U:// DIJUN_PIXEL_FMT_ARGB_2101010 (AR30)
+        case 0x7FFF0002U:// DIJUN_PIXEL_FMT_BGRA_1010102 (AR30)
+            return DIJUN_MOD_AFBC_16x16_SPLIT_SPARSE; // 0x0800000000000061
+        case 24U:        // PIXEL_FMT_YCBCR_420_SP (NV12 - no YTR!)
+        case 35U:        // PIXEL_FMT_YCBCR_P010 (P010 - no YTR!)
+            return DIJUN_MOD_AFBC_16x16_SPLIT; // 0x0800000000000021
+        default:
+            return DIJUN_MOD_LINEAR;
+    }
+}
+
+// OS4 mapper.xring.so mali_libformat_get_layout + compute_allocation exact AFBC 16x16 byte layout:
+// non-TILED aligns width/height to 16px, TILED aligns to 128px; header is always 4K-page aligned (sysconf _SC_PAGESIZE).
+bool ComputeAfbc16x16Layout(uint32_t width, uint32_t height, uint32_t format, uint64_t modifier,
+                            uint32_t &outStride, uint64_t &outSize, uint32_t &outHeaderBytes)
+{
+    format = NormalizeLegacyPixelFormat(format);
+    const uint64_t dimAlign = ((modifier & DIJUN_MOD_AFBC_FLAG_TILED) != 0ULL) ? 128ULL : 16ULL;
+    uint64_t wAligned = 0;
+    uint64_t hAligned = 0;
+    if (!CheckedAlignUp(static_cast<uint64_t>(width), dimAlign, wAligned) ||
+        !CheckedAlignUp(static_cast<uint64_t>(height), dimAlign, hAligned)) {
+        return false;
+    }
+    const uint64_t sbCols = wAligned / 16ULL;
+    const uint64_t sbRows = hAligned / 16ULL;
+    if (sbCols == 0ULL || sbRows == 0ULL || sbCols > MAX_PIXEL_SIZE / sbRows) {
+        return false;
+    }
+    const uint64_t nSb = sbCols * sbRows;
+    uint64_t headerBytes = 0;
+    if (nSb > MAX_PIXEL_SIZE / 16ULL ||
+        !CheckedAlignUp(nSb * 16ULL, PAGE_SIZE_BYTES, headerBytes) ||
+        headerBytes > UINT32_MAX) {
+        return false;
+    }
+
+    uint64_t payloadBytesPerSb = 0;
+    uint64_t strideBytesPerPx = 0;
+    switch (format) {
+        case 10U: // PIXEL_FMT_ALPHA_8: 1 B/px => 256 B/sb
+            payloadBytesPerSb = 256ULL;
+            strideBytesPerPx = 1ULL;
+            break;
+        case 13U: // PIXEL_FMT_RGB_888: 3 B/px => 768 B/sb
+            payloadBytesPerSb = 256ULL * 3ULL;
+            strideBytesPerPx = 3ULL;
+            break;
+        case 11U:
+        case 12U:
+        case 19U:
+        case 20U:
+        case 34U:
+        case 0x7FFF0001U:
+        case 0x7FFF0002U:
+            payloadBytesPerSb = 256ULL * 4ULL; // 1024 B per 16x16 superblock
+            strideBytesPerPx = 4ULL;
+            break;
+        case 24U: // NV12 8-bit 4:2:0: 1.5 B/px => 384 B/sb
+            payloadBytesPerSb = 384ULL;
+            strideBytesPerPx = 1ULL;
+            break;
+        case 35U: // P010 10-bit (16-bit container) 4:2:0: 3 B/px => 768 B/sb
+            payloadBytesPerSb = 768ULL;
+            strideBytesPerPx = 2ULL;
+            break;
+        default:
+            return false;
+    }
+
+    if (nSb > (MAX_PIXEL_SIZE - headerBytes) / payloadBytesPerSb) {
+        return false;
+    }
+    const uint64_t payloadBytes = nSb * payloadBytesPerSb;
+    const uint64_t totalAfbcBytes = headerBytes + payloadBytes;
+    uint64_t alignedTotal = 0;
+    if (!CheckedAlignUp(totalAfbcBytes, PAGE_SIZE_BYTES, alignedTotal) ||
+        alignedTotal > MAX_PIXEL_SIZE) {
+        return false;
+    }
+    uint64_t alignedStride = 0;
+    const uint64_t strideAlign = IsYuvPlanarOrSemi(format)
+        ? static_cast<uint64_t>(StrideAlignForYuv(format))
+        : StrideAlignForRgbBpp(static_cast<unsigned>(strideBytesPerPx));
+    if (!CheckedAlignUpModulo(wAligned * strideBytesPerPx, strideAlign, alignedStride) ||
+        alignedStride > static_cast<uint64_t>(INT32_MAX)) {
+        return false;
+    }
+    outStride = static_cast<uint32_t>(alignedStride);
+    outSize = totalAfbcBytes;
+    outHeaderBytes = static_cast<uint32_t>(headerBytes);
+    return true;
+}
+
+uint64_t ExtractHandleModifier(const BufferHandle &h)
+{
+    if (h.reserveInts < 3U || h.reserveFds > MAX_RESERVE_FDS || h.reserveInts > MAX_RESERVE_INTS) {
+        return DIJUN_MOD_LINEAR;
+    }
+    const uint32_t base = h.reserveFds;
+    if (static_cast<uint32_t>(h.reserve[base]) != DIJUN_BH_RESERVE_MOD_MAGIC) {
+        return DIJUN_MOD_LINEAR;
+    }
+    const uint64_t lo = static_cast<uint32_t>(h.reserve[base + 1U]);
+    const uint64_t hi = static_cast<uint32_t>(h.reserve[base + 2U]);
+    return lo | (hi << 32U);
+}
+
+uint32_t ExtractHandleSliceHeight(const BufferHandle &h, uint32_t fallbackHeight)
+{
+    if (h.reserveInts < 5U || h.reserveFds > MAX_RESERVE_FDS || h.reserveInts > MAX_RESERVE_INTS) {
+        return fallbackHeight;
+    }
+    const uint32_t base = h.reserveFds;
+    if (static_cast<uint32_t>(h.reserve[base]) != DIJUN_BH_RESERVE_MOD_MAGIC) {
+        return fallbackHeight;
+    }
+    const int32_t rawSh = h.reserve[base + 4U];
+    if (rawSh >= static_cast<int32_t>(fallbackHeight) &&
+        static_cast<uint32_t>(rawSh) <= fallbackHeight + 128U) {
+        return static_cast<uint32_t>(rawSh);
+    }
+    return fallbackHeight;
+}
+
+bool ComputeBufferGeometry(uint32_t width, uint32_t height, uint64_t usage, uint32_t format,
+            uint32_t &stride, uint64_t &size)
+{
+    format = NormalizeLegacyPixelFormat(format);
+    uint64_t allowed = SUPPORTED_USAGE;
+    if (usage & USE_MEM_DMA) {
+        allowed |= USE_MEM_MMZ_CACHE;
+    }
+    if (usage & ~allowed) {
+        return false;
+    }
+
+    // BLOB width is a 1D byte count; non-renderable, with shared metadata tail page for ColorSpace/VPE info.
+    if (format == FMT_BLOB) {
+        uint64_t alignedSize = 0;
+        if (!width || height != 1 || width > MAX_PIXEL_SIZE || (usage & HW_ONLY_MASK)) {
+            return false;
+        }
+        if (!CheckedAlignUp(static_cast<uint64_t>(width), PAGE_SIZE_BYTES, alignedSize) ||
+            alignedSize > MAX_PIXEL_SIZE) {
+            return false;
+        }
+        stride = width;
+        size = width;
+        return true;
+    }
+
+    // VPE non-renderable 1D NV12 asset storage (width can exceed 16384 when height == 1).
+    if (Is1dYuvStorage(format, height, usage)) {
+        uint64_t alignedSize = 0;
+        if (!width || width > MAX_PIXEL_SIZE) {
+            return false;
+        }
+        if (!CheckedAlignUp(static_cast<uint64_t>(width), PAGE_SIZE_BYTES, alignedSize) ||
+            alignedSize > MAX_PIXEL_SIZE) {
+            return false;
+        }
+        stride = width;
+        size = width;
+        return true;
+    }
+
+    if (!width || !height || width > 16384 || height > 16384) {
+        return false;
+    }
+
+    if (IsYuvPlanarOrSemi(format)) {
+        if (IsYuv420(format) && ((width | height) & 1U)) {
+            return false;
+        }
+        if (IsYuv422(format) && (width & 1U)) {
+            return false;
+        }
+        const uint64_t sampleBytes = IsP010(format) ? 2ULL : 1ULL;
+        const uint32_t align = StrideAlignForYuv(format);
+        uint64_t alignedStride = 0;
+        if (!CheckedAlignUp(uint64_t(width) * sampleBytes, align, alignedStride) ||
+            alignedStride > static_cast<uint64_t>(INT32_MAX)) {
+            return false;
+        }
+        stride = static_cast<uint32_t>(alignedStride);
+        const uint64_t luma = uint64_t(stride) * uint64_t(height);
+        const uint64_t chroma = IsYuv420(format)
+            ? uint64_t(stride) * uint64_t(height / 2U)
+            : luma;
+        if (luma > MAX_PIXEL_SIZE || chroma > MAX_PIXEL_SIZE - luma) {
+            return false;
+        }
+        uint64_t backingSize = luma + chroma;
+        // Cross-track contract with w49b-t2 VC8000D ext_pool & Mali OES non-8/16 height guard:
+        // Keep compact plane offset (uv_off = stride * height), while reserving align(height, 64)
+        // pixel capacity for USE_VIDEO_DECODER so 1080p/4K HEVC/VP9/AV1 zero-copy CTU writes never
+        // cross into the trailing 4KB 'DMTA' metadata page, and align(height, 16) for odd-pair
+        // non-8-aligned heights (e.g. 1280x534) to prevent Mali OES GL_OUT_OF_MEMORY (1285).
+        uint64_t reserveH = uint64_t(height);
+        if ((usage & USE_VIDEO_DECODER) != 0ULL) {
+            reserveH = AlignUp(uint64_t(height), 64ULL);
+        } else if ((height & 7U) != 0U) {
+            reserveH = AlignUp(uint64_t(height), 16ULL);
+        }
+        if (reserveH > uint64_t(height)) {
+            if (uint64_t(stride) > MAX_PIXEL_SIZE / reserveH) {
+                return false;
+            }
+            const uint64_t padLuma = uint64_t(stride) * reserveH;
+            const uint64_t padChroma = IsYuv420(format)
+                ? uint64_t(stride) * (reserveH / 2ULL)
+                : padLuma;
+            if (padChroma > MAX_PIXEL_SIZE - padLuma) {
+                return false;
+            }
+            const uint64_t padTotal = padLuma + padChroma;
+            if (padTotal > backingSize) {
+                backingSize = padTotal;
+            }
+        }
+        size = backingSize;
+        uint64_t alignedTotal = 0;
+        return CheckedAlignUp(size, PAGE_SIZE_BYTES, alignedTotal) &&
+               alignedTotal <= MAX_PIXEL_SIZE;
+    }
+
+    const unsigned bpp = BytesPerPixel(format);
+    if (!bpp) {
+        return false;
+    }
+
+    uint64_t alignedStride = 0;
+    if (!CheckedAlignUpModulo(uint64_t(width) * uint64_t(bpp), StrideAlignForRgbBpp(bpp), alignedStride) ||
+        alignedStride > static_cast<uint64_t>(INT32_MAX)) {
+        return false;
+    }
+    stride = static_cast<uint32_t>(alignedStride);
+    uint64_t backingHeight = 0;
+    if (!CheckedAlignUp(uint64_t(height), 4ULL, backingHeight)) {
+        return false;
+    }
+    if (backingHeight > 0ULL && uint64_t(stride) > MAX_PIXEL_SIZE / backingHeight) {
+        return false;
+    }
+    size = static_cast<uint64_t>(stride) * static_cast<uint64_t>(backingHeight);
+    uint64_t alignedTotal = 0;
+    return CheckedAlignUp(size, PAGE_SIZE_BYTES, alignedTotal) &&
+           alignedTotal <= MAX_PIXEL_SIZE;
+}
+
+bool LayoutWithModifier(uint32_t width, uint32_t height, uint64_t usage, uint32_t format,
+                        uint64_t modifier, uint32_t &stride, uint64_t &size, uint32_t &headerBytes)
+{
+    format = NormalizeLegacyPixelFormat(format);
+    headerBytes = 0U;
+    if (modifier == DIJUN_MOD_LINEAR) {
+        return Layout(width, height, usage, format, stride, size);
+    }
+    if ((usage & CPU_ACCESS_MASK) != 0ULL || (usage & USE_ASSIGN_SIZE) != 0ULL) {
+        return false;
+    }
+    if (modifier != DIJUN_MOD_AFBC_16x16_SPLIT_YTR &&
+        modifier != DIJUN_MOD_AFBC_16x16_SPLIT &&
+        modifier != DIJUN_MOD_AFBC_16x16_SPLIT_YTR_SPARSE &&
+        modifier != DIJUN_MOD_AFBC_16x16_SPLIT_SPARSE &&
+        modifier != DIJUN_MOD_AFBC_16x16_TILED_YTR &&
+        modifier != DIJUN_MOD_AFBC_16x16_TILED) {
+        return false;
+    }
+    if (IsYuvPlanarOrSemi(format) &&
+        modifier != DIJUN_MOD_AFBC_16x16_SPLIT &&
+        modifier != DIJUN_MOD_AFBC_16x16_TILED) {
+        return false; // YUV strictly forbids YTR / SPARSE / SC
+    }
+    uint32_t linStride = 0;
+    uint64_t linSize = 0;
+    if (!ComputeBufferGeometry(width, height, usage, format, linStride, linSize)) {
+        return false;
+    }
+    return ComputeAfbc16x16Layout(width, height, format, modifier, stride, size, headerBytes);
+}
+
+bool Valid(const BufferHandle &h)
+{
+    if (h.fd < 0 || h.reserveFds != 0 || h.reserveInts > MAX_RESERVE_INTS ||
+        (h.reserveInts != 0U && h.reserveInts < 3U) ||
+        h.width <= 0 || h.height <= 0 || h.stride <= 0 || h.size <= 0) {
+        return false;
+    }
+    const uint64_t mod = ExtractHandleModifier(h);
+    uint32_t stride = 0;
+    uint64_t size = 0;
+    uint32_t headerBytes = 0;
+    return LayoutWithModifier(static_cast<uint32_t>(h.width), static_cast<uint32_t>(h.height),
+                              h.usage, static_cast<uint32_t>(h.format), mod, stride, size, headerBytes) &&
+           static_cast<uint32_t>(h.stride) == stride &&
+           static_cast<uint64_t>(h.size) >= size &&
+           static_cast<uint64_t>(h.size) <= MAX_SIZE;
+}
+
+int32_t SyncFdRaw(int fd, uint64_t flags, int &errOut)
+{
+    dma_buf_sync sync{flags};
+    int rc = 0;
+    errOut = 0;
+    for (int attempt = 0; attempt < 64; ++attempt) {
+        rc = ioctl(fd, DMA_BUF_IOCTL_SYNC, &sync);
+        if (rc == 0) {
+            return OK;
+        }
+        errOut = errno;
+        if (errOut != EINTR && errOut != EAGAIN) {
+            break;
+        }
+    }
+    return FAIL;
+}
+
+int32_t SyncFd(int fd, uint64_t flags)
+{
+    int unusedErr = 0;
+    return SyncFdRaw(fd, flags, unusedErr);
+}
+
+int32_t Sync(const BufferHandle &h, uint64_t flags)
+{
+    if (!Valid(h)) {
+        return INVALID;
+    }
+    return SyncFd(h.fd, flags);
+}
+
+// Expanded shared tail-page Metadata with seqlock generation counter.
+// Supports >= 24 keys (32 slots) and single value up to 2048 bytes in a 4096-byte page.
+constexpr uint32_t META_MAGIC = 0x444D5441; // 'DMTA'
+constexpr uint32_t META_VERSION = 4;
+constexpr uint32_t META_FLAG_CACHED_HEAP = 1U << 0;
+constexpr uint32_t META_CROP_KEY = 7;
+constexpr uint32_t META_ALPHA_KEY = 12;
+constexpr uint32_t META_COLORSPACE_INFO_KEY = 1;
+constexpr uint32_t MAX_META_KEY_ID = 0x7FFFU;
+constexpr uint32_t MAX_META_KEYS = 32;
+constexpr size_t MAX_META_VALUE_SIZE = 2048;
+
+constexpr uint32_t META_ENTRY_ACTIVE = 1U;
+constexpr uint32_t META_ENTRY_TOMBSTONE = 2U;
+
+struct MetadataEntry {
+    uint32_t key;
+    uint16_t offset;
+    uint16_t length;
+    uint32_t flags; // 1 = active, 2 = explicitly erased tombstone
+};
+static_assert(sizeof(MetadataEntry) == 12, "MetadataEntry must be 12 bytes");
+
+constexpr size_t META_HEADER_AND_TABLE_SIZE = 32U + MAX_META_KEYS * sizeof(MetadataEntry);
+constexpr size_t META_ARENA_SIZE = PAGE_SIZE_BYTES - META_HEADER_AND_TABLE_SIZE; // 3680 B
+static_assert(META_ARENA_SIZE >= MAX_META_VALUE_SIZE,
+              "Metadata arena must accommodate a 2048-byte value");
+
+struct MetadataPage {
+    uint32_t magic;
+    uint32_t version;
+    uint32_t writeLock;
+    uint32_t seq;       // Even = consistent, odd = write in progress
+    uint32_t count;     // Active entries in [0..MAX_META_KEYS]
+    uint32_t arenaUsed; // Bytes used in arena in [0..META_ARENA_SIZE]
+    uint32_t reserved0; // Bit 0 = META_FLAG_CACHED_HEAP
+    uint32_t reserved1;
+    MetadataEntry entries[MAX_META_KEYS];
+    uint8_t arena[META_ARENA_SIZE];
+};
+static_assert(sizeof(MetadataPage) == PAGE_SIZE_BYTES, "MetadataPage must be 4096 bytes");
+
+bool KnownMetadata(uint32_t key)
+{
+    return key >= 1U && key <= MAX_META_KEY_ID;
+}
+
+bool SynthesizeDefaultMetadata(const BufferHandle &h, uint32_t key,
+                               uint8_t outBuf[MAX_META_VALUE_SIZE], uint16_t &outLen)
+{
+    const uint32_t fmt = NormalizeLegacyPixelFormat(static_cast<uint32_t>(h.format));
+    if (fmt == FMT_BLOB || Is1dYuvStorage(fmt, static_cast<uint32_t>(h.height), h.usage)) {
+        return false;
+    }
+    const bool isP010 = IsP010(fmt);
+    const bool isYuv = IsYuvPlanarOrSemi(fmt);
+    switch (key) {
+        case META_COLORSPACE_INFO_KEY: {
+            uint32_t csInfo[4]{};
+            if (isP010) {
+                // Cross-track contract: P010 defaults to CM_BT2020_HLG_LIMIT
+                csInfo[0] = 9U; // BT.2020 primaries
+                csInfo[1] = 5U; // TRANSFUNC_HLG
+                csInfo[2] = 9U; // MATRIX_BT2020
+                csInfo[3] = 2U; // RANGE_LIMITED
+            } else if (isYuv) {
+                csInfo[0] = 1U; // COLORPRIMARIES_BT709
+                csInfo[1] = 1U; // TRANSFUNC_BT709
+                csInfo[2] = 1U; // MATRIX_BT709
+                csInfo[3] = 2U; // RANGE_LIMITED
+            } else {
+                csInfo[0] = 1U; // COLORPRIMARIES_SRGB
+                csInfo[1] = 2U; // TRANSFUNC_SRGB
+                csInfo[2] = 3U; // MATRIX_BT601_N
+                csInfo[3] = 1U; // RANGE_FULL
+            }
+            memcpy(outBuf, csInfo, sizeof(csInfo));
+            outLen = static_cast<uint16_t>(sizeof(csInfo));
+            return true;
+        }
+        case 2U: {
+            const uint32_t csType = isP010
+                ? 0x00440504U // CM_BT2020_HLG_LIMIT
+                : (isYuv
+                    ? ((1U) | (1U << 8) | (1U << 16) | (2U << 21))
+                    : ((1U) | (2U << 8) | (3U << 16) | (1U << 21)));
+            memcpy(outBuf, &csType, sizeof(csType));
+            outLen = static_cast<uint16_t>(sizeof(csType));
+            return true;
+        }
+        case 3U:
+        case 6U: {
+            const uint32_t zeroVal = 0U;
+            memcpy(outBuf, &zeroVal, sizeof(zeroVal));
+            outLen = static_cast<uint16_t>(sizeof(zeroVal));
+            return true;
+        }
+        case META_CROP_KEY: {
+            const uint32_t rect[4] = {
+                0U, 0U,
+                static_cast<uint32_t>(h.width),
+                static_cast<uint32_t>(h.height),
+            };
+            memcpy(outBuf, rect, sizeof(rect));
+            outLen = static_cast<uint16_t>(sizeof(rect));
+            return true;
+        }
+        default:
+            return false;
+    }
+}
+
+bool ValidMetadata(const BufferHandle &h, uint32_t key, const std::vector<uint8_t> &value)
+{
+    const size_t size = value.size();
+    if (size == 0 || size > MAX_META_VALUE_SIZE) {
+        return false;
+    }
+    switch (key) {
+        case META_COLORSPACE_INFO_KEY: // ATTRKEY_COLORSPACE_INFO: CM_ColorSpaceInfo (4 enums)
+            return size == 16;
+        case 2:  // ATTRKEY_COLORSPACE_TYPE
+        case 3:  // ATTRKEY_HDR_METADATA_TYPE
+        case 6:  // ATTRKEY_HDR_PROCESSED
+        case 8:  // ATTRKEY_EXPECT_FPS
+        case 9:  // ATTRKEY_DATA_ACCESS
+        case 10: // ATTRKEY_REQUEST_ACCESS_TYPE
+        case 11: // ATTRKEY_ACCESS_TYPE
+            return size == 4;
+        case META_ALPHA_KEY: { // ATTRKEY_FORCE_GLOBAL_ALPHA
+            if (size != 4) {
+                return false;
+            }
+            int32_t alpha = 0;
+            memcpy(&alpha, value.data(), sizeof(alpha));
+            return alpha >= -1 && alpha <= 255;
+        }
+        case META_CROP_KEY: { // ATTRKEY_CROP_REGION
+            if (size != 16) {
+                return false;
+            }
+            uint32_t rect[4]{};
+            memcpy(rect, value.data(), sizeof(rect));
+            return rect[2] > 0 && rect[3] > 0 &&
+                   uint64_t(rect[0]) + rect[2] <= static_cast<uint32_t>(h.width) &&
+                   uint64_t(rect[1]) + rect[3] <= static_cast<uint32_t>(h.height);
+        }
+        default:
+            return true;
+    }
+}
+
+bool HasTailMetadataPage(const BufferHandle &h)
+{
+    uint32_t stride = 0;
+    uint64_t pixels = 0;
+    uint32_t headerBytes = 0;
+    if (!Valid(h)) {
+        return false;
+    }
+    const uint64_t mod = ExtractHandleModifier(h);
+    if (!LayoutWithModifier(static_cast<uint32_t>(h.width), static_cast<uint32_t>(h.height),
+                            h.usage, static_cast<uint32_t>(h.format), mod,
+                            stride, pixels, headerBytes)) {
+        return false;
+    }
+    const uint64_t minWithTail = AlignUp(pixels, PAGE_SIZE_BYTES) + PAGE_SIZE_BYTES;
+    return static_cast<uint64_t>(h.size) >= minWithTail &&
+           (static_cast<uint64_t>(h.size) % PAGE_SIZE_BYTES) == 0;
+}
+
+class TailPageMapping {
+public:
+    MetadataPage *page = nullptr;
+    bool writable = false;
+    bool locked = false;
+
+    TailPageMapping(const BufferHandle &h, bool writeAccess)
+    {
+        if (!HasTailMetadataPage(h)) {
+            return;
+        }
+        const int prot = writeAccess ? (PROT_READ | PROT_WRITE) : PROT_READ;
+        void *p = mmap(nullptr, PAGE_SIZE_BYTES, prot, MAP_SHARED, h.fd,
+                       static_cast<off_t>(static_cast<uint64_t>(h.size) - PAGE_SIZE_BYTES));
+        if (p == MAP_FAILED) {
+            return;
+        }
+        page = static_cast<MetadataPage *>(p);
+        writable = writeAccess;
+        if (__atomic_load_n(&page->magic, __ATOMIC_ACQUIRE) != META_MAGIC ||
+            __atomic_load_n(&page->version, __ATOMIC_ACQUIRE) != META_VERSION) {
+            return;
+        }
+        if (writeAccess) {
+            for (int i = 0; i < 4096; ++i) {
+                uint32_t expected = 0;
+                if (__atomic_compare_exchange_n(&page->writeLock, &expected, 1U, false,
+                                                __ATOMIC_ACQUIRE, __ATOMIC_RELAXED)) {
+                    locked = true;
+                    break;
+                }
+                sched_yield();
+            }
+        }
+    }
+
+    ~TailPageMapping()
+    {
+        if (locked) {
+            __atomic_store_n(&page->writeLock, 0U, __ATOMIC_RELEASE);
+        }
+        if (page) {
+            munmap(page, PAGE_SIZE_BYTES);
+        }
+    }
+
+    bool HeaderValid() const
+    {
+        return page != nullptr &&
+               __atomic_load_n(&page->magic, __ATOMIC_ACQUIRE) == META_MAGIC &&
+               __atomic_load_n(&page->version, __ATOMIC_ACQUIRE) == META_VERSION;
+    }
+};
+
+bool IsBackedByCachedHeap(const BufferHandle &h)
+{
+    if (!HasTailMetadataPage(h)) {
+        return false;
+    }
+    TailPageMapping m(h, false);
+    if (!m.HeaderValid()) {
+        return false;
+    }
+    return (__atomic_load_n(&m.page->reserved0, __ATOMIC_ACQUIRE) & META_FLAG_CACHED_HEAP) != 0U;
+}
+
+void CompactArena(MetadataPage *page)
+{
+    uint32_t c = __atomic_load_n(&page->count, __ATOMIC_RELAXED);
+    if (c > MAX_META_KEYS) {
+        c = MAX_META_KEYS;
+    }
+    uint8_t scratch[META_ARENA_SIZE]{};
+    uint32_t newUsed = 0;
+    for (uint32_t i = 0; i < c; ++i) {
+        MetadataEntry &e = page->entries[i];
+        const uint32_t ef = __atomic_load_n(&e.flags, __ATOMIC_RELAXED);
+        const uint16_t eo = __atomic_load_n(&e.offset, __ATOMIC_RELAXED);
+        const uint16_t el = __atomic_load_n(&e.length, __ATOMIC_RELAXED);
+        if (ef == META_ENTRY_TOMBSTONE) {
+            __atomic_store_n(&e.offset, static_cast<uint16_t>(0U), __ATOMIC_RELAXED);
+            __atomic_store_n(&e.length, static_cast<uint16_t>(0U), __ATOMIC_RELAXED);
+            continue;
+        }
+        if (ef != META_ENTRY_ACTIVE || el == 0 || el > MAX_META_VALUE_SIZE ||
+            uint32_t(eo) + el > META_ARENA_SIZE ||
+            newUsed + el > META_ARENA_SIZE) {
+            __atomic_store_n(&e.flags, 0U, __ATOMIC_RELAXED);
+            __atomic_store_n(&e.offset, static_cast<uint16_t>(0U), __ATOMIC_RELAXED);
+            __atomic_store_n(&e.length, static_cast<uint16_t>(0U), __ATOMIC_RELAXED);
+            continue;
+        }
+        AtomicCopyFromShared(scratch + newUsed, page->arena + eo, el);
+        __atomic_store_n(&e.offset, static_cast<uint16_t>(newUsed), __ATOMIC_RELAXED);
+        newUsed += el;
+    }
+    AtomicCopyToShared(page->arena, scratch, META_ARENA_SIZE);
+    __atomic_store_n(&page->arenaUsed, newUsed, __ATOMIC_RELAXED);
+}
+
+void LogHeapOpenError(const char *path, int openError)
+{
+    struct stat st {};
+    const int statResult = stat(path, &st);
+    const int statError = statResult ? errno : 0;
+    char context[160]{};
+    const ssize_t contextLength = getxattr(path, "security.selinux", context, sizeof(context) - 1);
+    const int contextError = contextLength < 0 ? errno : 0;
+    DijunLog("AllocMem heap open path=%s errno=%d stat=%d stat_errno=%d uid=%u gid=%u mode=%o context=%s context_errno=%d",
+             path, openError, statResult, statError,
+             static_cast<unsigned>(st.st_uid), static_cast<unsigned>(st.st_gid),
+             static_cast<unsigned>(st.st_mode & 07777), context, contextError);
+}
+
+class LinearBuffer final : public IDisplayBufferVdi {
+public:
+    static int32_t AllocFromHeap(bool wantUncached, uint64_t allocSize, const AllocInfo &info,
+                                 const char *&actualHeap, bool &fallbackUsed, int &outFd)
+    {
+        actualHeap = wantUncached ? HEAP_UNCACHED : HEAP_SYSTEM;
+        fallbackUsed = false;
+        outFd = -1;
+
+        int heap = open(actualHeap, O_RDONLY | O_CLOEXEC);
+        if (heap < 0 && wantUncached && errno == ENOENT) {
+            fallbackUsed = true;
+            const uint64_t fbCount = dijun_buf_log::FallbackCount().fetch_add(1, std::memory_order_relaxed) + 1ULL;
+            DijunLog("AllocMem heap_fallback=1 reason=ENOENT requested=%s actual=%s fallback_count=%llu",
+                     HEAP_UNCACHED, HEAP_SYSTEM, static_cast<unsigned long long>(fbCount));
+            actualHeap = HEAP_SYSTEM;
+            heap = open(actualHeap, O_RDONLY | O_CLOEXEC);
+        }
+        if (heap < 0) {
+            LogHeapOpenError(actualHeap, errno);
+            return FAIL;
+        }
+
+        dma_heap_allocation_data request{};
+        request.len = allocSize;
+        request.fd_flags = O_RDWR | O_CLOEXEC;
+        const int rc = ioctl(heap, DMA_HEAP_IOCTL_ALLOC, &request);
+        const int allocError = errno;
+        close(heap);
+        if (rc) {
+            DijunLog("AllocMem heap ioctl errno=%d heap=%s w=%u h=%u format=%u size=%llu usage=0x%llx",
+                     allocError, actualHeap, info.width, info.height, info.format,
+                     static_cast<unsigned long long>(allocSize),
+                     static_cast<unsigned long long>(info.usage));
+            return FAIL;
+        }
+        outFd = static_cast<int>(request.fd);
+        return OK;
+    }
+
+    static bool InitAfbcHeaders(int dmaFd, uint32_t headerBytes, uint64_t numSuperblocks,
+                                uint64_t afbcTotalBytes, bool needCpuSync)
+    {
+        if (dmaFd < 0 || headerBytes == 0U || numSuperblocks == 0ULL ||
+            numSuperblocks > static_cast<uint64_t>(headerBytes) / 16ULL ||
+            afbcTotalBytes == 0ULL || (afbcTotalBytes % PAGE_SIZE_BYTES) != 0ULL ||
+            afbcTotalBytes > UINT32_MAX) {
+            return false;
+        }
+        void *hdrPtr = mmap(nullptr, headerBytes, PROT_READ | PROT_WRITE, MAP_SHARED, dmaFd, 0);
+        if (hdrPtr == MAP_FAILED) {
+            return false;
+        }
+        void *zeroPtr = mmap(nullptr, PAGE_SIZE_BYTES, PROT_READ | PROT_WRITE, MAP_SHARED, dmaFd,
+                             static_cast<off_t>(afbcTotalBytes));
+        if (zeroPtr == MAP_FAILED) {
+            munmap(hdrPtr, headerBytes);
+            return false;
+        }
+        if (needCpuSync) {
+            (void)SyncFd(dmaFd, DMA_BUF_SYNC_START | DMA_BUF_SYNC_WRITE);
+        }
+        const uint64_t hdrLo =
+            (0x41041041ULL << 32U) | static_cast<uint64_t>(static_cast<uint32_t>(afbcTotalBytes));
+        const uint64_t hdrHi = 0x0410410410410410ULL;
+        auto *words = static_cast<uint64_t *>(hdrPtr);
+        for (uint64_t i = 0ULL; i < numSuperblocks; ++i) {
+            words[i * 2ULL] = hdrLo;
+            words[i * 2ULL + 1ULL] = hdrHi;
+        }
+        const size_t sbBytes = static_cast<size_t>(numSuperblocks) * 16U;
+        if (sbBytes < static_cast<size_t>(headerBytes)) {
+            memset(static_cast<uint8_t *>(hdrPtr) + sbBytes, 0,
+                   static_cast<size_t>(headerBytes) - sbBytes);
+        }
+        /* Keep dedicated AFBC dummy zero page physically separate from tail MetadataPage. */
+        memset(zeroPtr, 0, PAGE_SIZE_BYTES);
+        if (needCpuSync) {
+            (void)SyncFd(dmaFd, DMA_BUF_SYNC_END | DMA_BUF_SYNC_WRITE);
+        }
+        munmap(zeroPtr, PAGE_SIZE_BYTES);
+        munmap(hdrPtr, headerBytes);
+        return true;
+    }
+
+    static bool SetDmabufHeaderSize(int dmabufFd, uint64_t headerPages, int &errOut)
+    {
+        errOut = 0;
+        if (dmabufFd < 0 || headerPages == 0ULL) {
+            return true;
+        }
+        int hfd = open(XR_DMABUF_HELPER_DEV, O_RDWR | O_CLOEXEC);
+        if (hfd < 0) {
+            hfd = open(XR_DMABUF_HELPER_DEV, O_RDONLY | O_CLOEXEC);
+        }
+        if (hfd < 0) {
+            errOut = errno;
+            return false;
+        }
+        xr_dmabuf_helper_args args{};
+        args.dmabuf_fd = dmabufFd;
+        args.header.header_size = static_cast<long long>(headerPages);
+        const int rc = ioctl(hfd, XR_HELPER_IOCTL_HEADERSIZE_CMD, &args);
+        errOut = (rc == 0) ? 0 : errno;
+        close(hfd);
+        return rc == 0;
+    }
+
+    int32_t AllocMem(const AllocInfo &info, BufferHandle *&handle) const override
+    {
+        dijun_buf_log::EmitIdentityOnce("AllocMem");
+        handle = nullptr;
+        DijunLog("AllocMem width=%u height=%u format=%u usage=0x%llx expected=%u",
+                 info.width, info.height, info.format,
+                 static_cast<unsigned long long>(info.usage), info.expectedSize);
+
+        const uint32_t normFormat = NormalizeLegacyPixelFormat(info.format);
+        const DpuAfbcConfig afbcCfg = ReadDpuAfbcConfig();
+        uint64_t chosenMod = afbcCfg.enabled
+            ? SelectDpuAfbcModifier(info.width, info.height, info.usage, normFormat, afbcCfg)
+            : DIJUN_MOD_LINEAR;
+        uint32_t stride = 0;
+        uint64_t size = 0;
+        uint32_t afbcHeaderBytes = 0;
+        if (!LayoutWithModifier(info.width, info.height, info.usage, normFormat,
+                                chosenMod, stride, size, afbcHeaderBytes)) {
+            DijunLog("AllocMem unsupported layout/usage w=%u h=%u format=%u(norm=%u) usage=0x%llx mod=0x%llx",
+                     info.width, info.height, info.format, normFormat,
+                     static_cast<unsigned long long>(info.usage),
+                     static_cast<unsigned long long>(chosenMod));
+            return UNSUPPORTED;
+        }
+        if (info.usage & USE_ASSIGN_SIZE) {
+            if (static_cast<uint64_t>(info.expectedSize) < size ||
+                static_cast<uint64_t>(info.expectedSize) > MAX_PIXEL_SIZE) {
+                DijunLog("AllocMem invalid expectedSize=%u min=%llu w=%u h=%u format=%u usage=0x%llx",
+                         info.expectedSize, static_cast<unsigned long long>(size),
+                         info.width, info.height, normFormat,
+                         static_cast<unsigned long long>(info.usage));
+                return INVALID;
+            }
+            size = info.expectedSize;
+        }
+        const bool needAfbcDummyZeroPage =
+            (chosenMod != DIJUN_MOD_LINEAR && !IsYuvPlanarOrSemi(normFormat) && afbcHeaderBytes > 0U);
+        const uint64_t extraTailPages = needAfbcDummyZeroPage ? 2ULL : 1ULL;
+        uint64_t alignedSize = 0;
+        if (!CheckedAlignUp(size, PAGE_SIZE_BYTES, alignedSize) ||
+            alignedSize > MAX_SIZE - extraTailPages * PAGE_SIZE_BYTES) {
+            DijunLog("AllocMem size overflow size=%llu w=%u h=%u format=%u usage=0x%llx",
+                     static_cast<unsigned long long>(size),
+                     info.width, info.height, info.format,
+                     static_cast<unsigned long long>(info.usage));
+            return INVALID;
+        }
+        size = alignedSize + extraTailPages * PAGE_SIZE_BYTES;
+        if (size > MAX_SIZE || size > static_cast<uint64_t>(INT32_MAX)) {
+            DijunLog("AllocMem size overflow size=%llu w=%u h=%u format=%u usage=0x%llx",
+                     static_cast<unsigned long long>(size),
+                     info.width, info.height, info.format,
+                     static_cast<unsigned long long>(info.usage));
+            return INVALID;
+        }
+
+        const bool wantUncached = IsHwOnlyUncached(info.usage);
+        const char *actualHeap = wantUncached ? HEAP_UNCACHED : HEAP_SYSTEM;
+        bool fallbackUsed = false;
+        int dmaFd = -1;
+        const int32_t allocRc = AllocFromHeap(wantUncached, size, info, actualHeap, fallbackUsed, dmaFd);
+        if (allocRc != OK) {
+            return allocRc;
+        }
+
+        const bool needCpuSync = !(wantUncached && !fallbackUsed);
+        bool afbcInitOk = true;
+        if (chosenMod != DIJUN_MOD_LINEAR && !IsYuvPlanarOrSemi(normFormat) && afbcHeaderBytes > 0U) {
+            const uint64_t dimAlign = ((chosenMod & DIJUN_MOD_AFBC_FLAG_TILED) != 0ULL) ? 128ULL : 16ULL;
+            uint64_t wAligned = 0;
+            uint64_t hAligned = 0;
+            if (!CheckedAlignUp(static_cast<uint64_t>(info.width), dimAlign, wAligned) ||
+                !CheckedAlignUp(static_cast<uint64_t>(info.height), dimAlign, hAligned)) {
+                afbcInitOk = false;
+            } else {
+                const uint64_t nSb = (wAligned / 16ULL) * (hAligned / 16ULL);
+                afbcInitOk = InitAfbcHeaders(dmaFd, afbcHeaderBytes, nSb, alignedSize, needCpuSync);
+            }
+        }
+
+        int helperErr = 0;
+        const bool allowScramble = afbcCfg.scramble && ((info.usage & USE_VIDEO_DECODER) == 0ULL);
+        uint64_t headerPages = (chosenMod != DIJUN_MOD_LINEAR && allowScramble && afbcHeaderBytes > 0U)
+            ? (static_cast<uint64_t>(afbcHeaderBytes) / PAGE_SIZE_BYTES)
+            : 0ULL;
+        if (!afbcInitOk ||
+            (headerPages > 0ULL && !SetDmabufHeaderSize(dmaFd, headerPages, helperErr))) {
+            DijunLog("AllocMem afbc setup failed init_ok=%d helper_err=%d pages=%llu -> fail-closed LINEAR",
+                     afbcInitOk ? 1 : 0, helperErr, static_cast<unsigned long long>(headerPages));
+            close(dmaFd);
+            dmaFd = -1;
+            chosenMod = DIJUN_MOD_LINEAR;
+            afbcHeaderBytes = 0U;
+            headerPages = 0ULL;
+            uint32_t linStride = 0;
+            uint64_t linSize = 0;
+            uint32_t linHdr = 0;
+            if (!LayoutWithModifier(info.width, info.height, info.usage, normFormat,
+                                    DIJUN_MOD_LINEAR, linStride, linSize, linHdr)) {
+                return UNSUPPORTED;
+            }
+            if (info.usage & USE_ASSIGN_SIZE) {
+                linSize = info.expectedSize;
+            }
+            uint64_t linAligned = 0;
+            if (!CheckedAlignUp(linSize, PAGE_SIZE_BYTES, linAligned) ||
+                linAligned > MAX_PIXEL_SIZE ||
+                linAligned + PAGE_SIZE_BYTES > MAX_SIZE ||
+                linAligned + PAGE_SIZE_BYTES > static_cast<uint64_t>(INT32_MAX)) {
+                return INVALID;
+            }
+            stride = linStride;
+            size = linAligned + PAGE_SIZE_BYTES;
+            const int32_t linRc = AllocFromHeap(wantUncached, size, info, actualHeap, fallbackUsed, dmaFd);
+            if (linRc != OK) {
+                return linRc;
+            }
+        }
+
+        const size_t allocHandleBytes =
+            sizeof(BufferHandle) + static_cast<size_t>(DIJUN_BH_RESERVE_INTS) * sizeof(int32_t);
+        auto *h = static_cast<BufferHandle *>(calloc(1, allocHandleBytes));
+        if (!h) {
+            close(dmaFd);
+            return NOMEM;
+        }
+        h->fd = static_cast<int32_t>(dmaFd);
+        h->width = static_cast<int32_t>(info.width);
+        h->height = static_cast<int32_t>(info.height);
+        h->stride = static_cast<int32_t>(stride);
+        h->size = static_cast<int32_t>(size);
+        h->format = static_cast<int32_t>(normFormat);
+        h->usage = info.usage;
+        h->reserveFds = 0;
+        h->reserveInts = DIJUN_BH_RESERVE_INTS;
+        h->reserve[0] = static_cast<int32_t>(DIJUN_BH_RESERVE_MOD_MAGIC);
+        h->reserve[1] = static_cast<int32_t>(static_cast<uint32_t>(chosenMod & 0xFFFFFFFFULL));
+        h->reserve[2] = static_cast<int32_t>(static_cast<uint32_t>((chosenMod >> 32U) & 0xFFFFFFFFULL));
+        h->reserve[3] = static_cast<int32_t>(afbcHeaderBytes);
+
+        {
+            void *p = mmap(nullptr, PAGE_SIZE_BYTES, PROT_READ | PROT_WRITE, MAP_SHARED,
+                           h->fd, static_cast<off_t>(size - PAGE_SIZE_BYTES));
+            if (p == MAP_FAILED) {
+                close(h->fd);
+                free(h);
+                return FAIL;
+            }
+            const bool metaCpuSync = !(wantUncached && !fallbackUsed);
+            if (metaCpuSync) {
+                (void)SyncFd(h->fd, DMA_BUF_SYNC_START | DMA_BUF_SYNC_WRITE);
+            }
+            memset(p, 0, PAGE_SIZE_BYTES);
+            auto *meta = static_cast<MetadataPage *>(p);
+            __atomic_store_n(&meta->version, META_VERSION, __ATOMIC_RELAXED);
+            __atomic_store_n(&meta->seq, 0U, __ATOMIC_RELAXED);
+            __atomic_store_n(&meta->reserved0, metaCpuSync ? META_FLAG_CACHED_HEAP : 0U, __ATOMIC_RELAXED);
+            __atomic_store_n(&meta->magic, META_MAGIC, __ATOMIC_RELEASE);
+            if (metaCpuSync) {
+                (void)SyncFd(h->fd, DMA_BUF_SYNC_END | DMA_BUF_SYNC_WRITE);
+            }
+            munmap(p, PAGE_SIZE_BYTES);
+        }
+
+        handle = h;
+        DijunLog("AllocMem success fd=%d heap=%s fallback=%d w=%u h=%u format=%u stride=%u size=%llu mod=0x%llx hdr_pages=%llu scramble=%d helper_rc=%d usage=0x%llx",
+                 h->fd, actualHeap, fallbackUsed ? 1 : 0, info.width, info.height,
+                 info.format, stride, static_cast<unsigned long long>(size),
+                 static_cast<unsigned long long>(chosenMod),
+                 static_cast<unsigned long long>(headerPages),
+                 allowScramble ? 1 : 0, helperErr,
+                 static_cast<unsigned long long>(info.usage));
+        return OK;
+    }
+
+    void FreeMem(const BufferHandle &handle) const override
+    {
+        auto &h = const_cast<BufferHandle &>(handle);
+        {
+            BucketLockGuard guard(HandleBucketLock(h));
+            if (h.virAddr && h.virAddr != MAP_FAILED && h.size > 0) {
+                munmap(h.virAddr, static_cast<size_t>(h.size));
+                h.virAddr = nullptr;
+            }
+            if (h.fd >= 0) {
+                close(h.fd);
+                h.fd = -1;
+            }
+            const uint32_t safeReserveFds =
+                h.reserveFds <= MAX_RESERVE_FDS ? h.reserveFds : MAX_RESERVE_FDS;
+            for (uint32_t i = 0; i < safeReserveFds; ++i) {
+                if (h.reserve[i] >= 0) {
+                    close(h.reserve[i]);
+                    h.reserve[i] = -1;
+                }
+            }
+            h.reserveFds = 0;
+        }
+        free(&h);
+    }
+
+    void *Mmap(const BufferHandle &handle) const override
+    {
+        BucketLockGuard guard(HandleBucketLock(handle));
+        if (!Valid(handle)) {
+            return nullptr;
+        }
+        auto &h = const_cast<BufferHandle &>(handle);
+        const bool newlyMapped = !(h.virAddr && h.virAddr != MAP_FAILED);
+        void *p = h.virAddr;
+        if (newlyMapped) {
+            p = mmap(nullptr, static_cast<size_t>(h.size), PROT_READ | PROT_WRITE,
+                     MAP_SHARED, h.fd, 0);
+            if (p == MAP_FAILED) {
+                return nullptr;
+            }
+            h.virAddr = p;
+        }
+        if ((h.usage & CPU_ACCESS_MASK) != 0) {
+            uint64_t syncFlags = DMA_BUF_SYNC_START;
+            if (HasCpuRead(h.usage) && (h.usage & CPU_WRITE_MASK)) {
+                syncFlags |= DMA_BUF_SYNC_RW;
+            } else if (h.usage & CPU_WRITE_MASK) {
+                syncFlags |= DMA_BUF_SYNC_WRITE;
+            } else {
+                syncFlags |= DMA_BUF_SYNC_READ;
+            }
+            if (Sync(h, syncFlags) != OK) {
+                DijunLog("Mmap DMA_BUF_IOCTL_SYNC START failed fd=%d flags=0x%llx errno=%d",
+                         h.fd, static_cast<unsigned long long>(syncFlags), errno);
+                if (newlyMapped) {
+                    munmap(p, static_cast<size_t>(h.size));
+                    h.virAddr = nullptr;
+                }
+                return nullptr;
+            }
+        } else if (IsBackedByCachedHeap(h)) {
+            int syncErr = 0;
+            const uint64_t syncFlags = DMA_BUF_SYNC_START | DMA_BUF_SYNC_RW;
+            if (SyncFdRaw(h.fd, syncFlags, syncErr) != OK &&
+                syncErr != ENOTTY && syncErr != EINVAL && syncErr != ENOSYS) {
+                DijunLog("Mmap cached-fallback DMA_BUF_IOCTL_SYNC START failed fd=%d errno=%d",
+                         h.fd, syncErr);
+                if (newlyMapped) {
+                    munmap(p, static_cast<size_t>(h.size));
+                    h.virAddr = nullptr;
+                }
+                return nullptr;
+            }
+        }
+        return h.virAddr;
+    }
+
+    int32_t Unmap(const BufferHandle &handle) const override
+    {
+        BucketLockGuard guard(HandleBucketLock(handle));
+        if (!Valid(handle) || !handle.virAddr || handle.virAddr == MAP_FAILED) {
+            return INVALID;
+        }
+        auto &h = const_cast<BufferHandle &>(handle);
+        int32_t syncRc = OK;
+        if ((h.usage & CPU_ACCESS_MASK) != 0) {
+            const uint64_t syncFlags = DMA_BUF_SYNC_END | DMA_BUF_SYNC_RW;
+            syncRc = Sync(h, syncFlags);
+            if (syncRc != OK) {
+                DijunLog("Unmap DMA_BUF_IOCTL_SYNC END failed fd=%d flags=0x%llx errno=%d",
+                         h.fd, static_cast<unsigned long long>(syncFlags), errno);
+            }
+        } else if (IsBackedByCachedHeap(h)) {
+            int syncErr = 0;
+            const uint64_t syncFlags = DMA_BUF_SYNC_END | DMA_BUF_SYNC_RW;
+            if (SyncFdRaw(h.fd, syncFlags, syncErr) != OK &&
+                syncErr != ENOTTY && syncErr != EINVAL && syncErr != ENOSYS) {
+                DijunLog("Unmap cached-fallback DMA_BUF_IOCTL_SYNC END failed fd=%d errno=%d",
+                         h.fd, syncErr);
+                syncRc = FAIL;
+            }
+        }
+        void *addr = h.virAddr;
+        h.virAddr = nullptr;
+        if (munmap(addr, static_cast<size_t>(h.size))) {
+            return FAIL;
+        }
+        return syncRc;
+    }
+
+    int32_t FlushCache(const BufferHandle &h) const override
+    {
+        dijun_buf_log::EmitIdentityOnce("FlushCache");
+        const int32_t rc = Sync(h, DMA_BUF_SYNC_END | DMA_BUF_SYNC_RW);
+        const int err = (rc != OK) ? errno : 0;
+        if (ShouldLogDiag(gFlushLogCount, rc != OK)) {
+            DijunLog("FlushCache w=%d h=%d format=%d stride=%d size=%d usage=0x%llx fd=%d rc=%d errno=%d",
+                     h.width, h.height, h.format, h.stride, h.size,
+                     static_cast<unsigned long long>(h.usage), h.fd, rc, err);
+        }
+        return rc;
+    }
+
+    int32_t InvalidateCache(const BufferHandle &h) const override
+    {
+        dijun_buf_log::EmitIdentityOnce("InvalidateCache");
+        const int32_t rc = Sync(h, DMA_BUF_SYNC_START | DMA_BUF_SYNC_RW);
+        const int err = (rc != OK) ? errno : 0;
+        if (ShouldLogDiag(gInvalidateLogCount, rc != OK)) {
+            DijunLog("InvalidateCache w=%d h=%d format=%d stride=%d size=%d usage=0x%llx fd=%d rc=%d errno=%d",
+                     h.width, h.height, h.format, h.stride, h.size,
+                     static_cast<unsigned long long>(h.usage), h.fd, rc, err);
+        }
+        return rc;
+    }
+
+    int32_t IsSupportedAlloc(const std::vector<VerifyAllocInfo> &infos,
+                             std::vector<bool> &supported) const override
+    {
+        try {
+            supported.clear();
+            supported.reserve(infos.size());
+            for (const auto &i : infos) {
+                uint32_t stride = 0;
+                uint64_t size = 0;
+                supported.push_back(Layout(i.width, i.height, i.usage, i.format, stride, size));
+            }
+            return OK;
+        } catch (...) {
+            return NOMEM;
+        }
+    }
+
+    int32_t RegisterBuffer(const BufferHandle &h) override
+    {
+        return Valid(h) && fcntl(h.fd, F_GETFD) >= 0 ? OK : INVALID;
+    }
+
+    int32_t SetMetadata(const BufferHandle &h, uint32_t key, const std::vector<uint8_t> &value) override
+    {
+        if (!KnownMetadata(key)) {
+            return UNSUPPORTED;
+        }
+        if (!ValidMetadata(h, key, value)) {
+            return INVALID;
+        }
+        TailPageMapping m(h, true);
+        if (!m.HeaderValid()) {
+            return UNSUPPORTED;
+        }
+        if (!m.locked) {
+            return BUSY;
+        }
+        MetadataPage *page = m.page;
+        uint32_t c = __atomic_load_n(&page->count, __ATOMIC_RELAXED);
+        if (c > MAX_META_KEYS) {
+            return INVALID;
+        }
+        const uint32_t s = __atomic_load_n(&page->seq, __ATOMIC_RELAXED);
+        if (s & 1U) {
+            return BUSY;
+        }
+
+        int foundIdx = -1;
+        for (uint32_t i = 0; i < c; ++i) {
+            const uint32_t ef = __atomic_load_n(&page->entries[i].flags, __ATOMIC_RELAXED);
+            const uint32_t ek = __atomic_load_n(&page->entries[i].key, __ATOMIC_RELAXED);
+            if ((ef == META_ENTRY_ACTIVE || ef == META_ENTRY_TOMBSTONE) && ek == key) {
+                foundIdx = static_cast<int>(i);
+                break;
+            }
+        }
+
+        const uint16_t newLen = static_cast<uint16_t>(value.size());
+        if (foundIdx >= 0 &&
+            __atomic_load_n(&page->entries[foundIdx].flags, __ATOMIC_RELAXED) == META_ENTRY_ACTIVE &&
+            newLen <= __atomic_load_n(&page->entries[foundIdx].length, __ATOMIC_RELAXED) &&
+            uint32_t(__atomic_load_n(&page->entries[foundIdx].offset, __ATOMIC_RELAXED)) + newLen <= META_ARENA_SIZE) {
+            const uint16_t existOff = __atomic_load_n(&page->entries[foundIdx].offset, __ATOMIC_RELAXED);
+            __atomic_store_n(&page->seq, s + 1U, __ATOMIC_RELEASE);
+            __atomic_thread_fence(__ATOMIC_ACQ_REL);
+            AtomicCopyToShared(page->arena + existOff, value.data(), newLen);
+            __atomic_store_n(&page->entries[foundIdx].length, newLen, __ATOMIC_RELAXED);
+            __atomic_thread_fence(__ATOMIC_RELEASE);
+            __atomic_store_n(&page->seq, s + 2U, __ATOMIC_RELEASE);
+            return OK;
+        }
+
+        int reusableSlot = -1;
+        if (foundIdx < 0) {
+            for (uint32_t i = 0; i < c; ++i) {
+                if (__atomic_load_n(&page->entries[i].flags, __ATOMIC_RELAXED) == 0U) {
+                    reusableSlot = static_cast<int>(i);
+                    break;
+                }
+            }
+            if (reusableSlot < 0 && c >= MAX_META_KEYS) {
+                for (uint32_t i = 0; i < c; ++i) {
+                    if (__atomic_load_n(&page->entries[i].flags, __ATOMIC_RELAXED) == META_ENTRY_TOMBSTONE) {
+                        reusableSlot = static_cast<int>(i);
+                        break;
+                    }
+                }
+                if (reusableSlot < 0) {
+                    return NOMEM;
+                }
+            }
+        }
+
+        // Compute space after removing old entry (if updating) and optional compaction.
+        uint32_t activeSum = 0;
+        for (uint32_t i = 0; i < c; ++i) {
+            if (static_cast<int>(i) == foundIdx ||
+                __atomic_load_n(&page->entries[i].flags, __ATOMIC_RELAXED) != 1U) {
+                continue;
+            }
+            activeSum += __atomic_load_n(&page->entries[i].length, __ATOMIC_RELAXED);
+        }
+        if (activeSum + newLen > META_ARENA_SIZE) {
+            return NOMEM;
+        }
+
+        __atomic_store_n(&page->seq, s + 1U, __ATOMIC_RELEASE);
+        __atomic_thread_fence(__ATOMIC_ACQ_REL);
+
+        if (foundIdx >= 0) {
+            __atomic_store_n(&page->entries[foundIdx].flags, 0U, __ATOMIC_RELAXED);
+            __atomic_store_n(&page->entries[foundIdx].length, static_cast<uint16_t>(0U), __ATOMIC_RELAXED);
+        }
+        if (__atomic_load_n(&page->arenaUsed, __ATOMIC_RELAXED) + newLen > META_ARENA_SIZE) {
+            CompactArena(page);
+        }
+        uint32_t slot = 0;
+        if (foundIdx >= 0) {
+            slot = static_cast<uint32_t>(foundIdx);
+        } else if (reusableSlot >= 0) {
+            slot = static_cast<uint32_t>(reusableSlot);
+        } else {
+            slot = c;
+            __atomic_store_n(&page->count, c + 1U, __ATOMIC_RELAXED);
+        }
+        const uint32_t curUsed = __atomic_load_n(&page->arenaUsed, __ATOMIC_RELAXED);
+        const uint16_t off = static_cast<uint16_t>(curUsed);
+        AtomicCopyToShared(page->arena + off, value.data(), newLen);
+        __atomic_store_n(&page->arenaUsed, curUsed + newLen, __ATOMIC_RELAXED);
+        __atomic_store_n(&page->entries[slot].key, key, __ATOMIC_RELAXED);
+        __atomic_store_n(&page->entries[slot].offset, off, __ATOMIC_RELAXED);
+        __atomic_store_n(&page->entries[slot].length, newLen, __ATOMIC_RELAXED);
+        __atomic_store_n(&page->entries[slot].flags, META_ENTRY_ACTIVE, __ATOMIC_RELAXED);
+
+        __atomic_thread_fence(__ATOMIC_RELEASE);
+        __atomic_store_n(&page->seq, s + 2U, __ATOMIC_RELEASE);
+        return OK;
+    }
+
+    int32_t GetMetadata(const BufferHandle &h, uint32_t key, std::vector<uint8_t> &value) override
+    {
+        dijun_buf_log::EmitIdentityOnce("GetMetadata");
+        auto logMeta = [&](int32_t rc, size_t valLen) {
+            const bool severe = (rc != OK && rc != UNSUPPORTED);
+            if (ShouldLogDiag(gMetaLogCount, severe)) {
+                DijunLog("GetMetadata w=%d h=%d format=%d stride=%d size=%d usage=0x%llx key=%u len=%zu rc=%d",
+                         h.width, h.height, h.format, h.stride, h.size,
+                         static_cast<unsigned long long>(h.usage), key, valLen, rc);
+            }
+        };
+
+        if (!KnownMetadata(key)) {
+            logMeta(UNSUPPORTED, 0);
+            return UNSUPPORTED;
+        }
+        TailPageMapping m(h, false);
+        if (!m.HeaderValid()) {
+            logMeta(UNSUPPORTED, 0);
+            return UNSUPPORTED;
+        }
+        const MetadataPage *page = m.page;
+        uint8_t localBuf[MAX_META_VALUE_SIZE]{};
+
+        for (int retry = 0; retry < 1024; ++retry) {
+            const uint32_t s1 = __atomic_load_n(&page->seq, __ATOMIC_ACQUIRE);
+            if (s1 & 1U) {
+                sched_yield();
+                continue;
+            }
+            const uint32_t c = __atomic_load_n(&page->count, __ATOMIC_RELAXED);
+            if (c > MAX_META_KEYS) {
+                sched_yield();
+                continue;
+            }
+            bool found = false;
+            bool tombstoned = false;
+            uint16_t len = 0;
+            bool corrupt = false;
+            for (uint32_t i = 0; i < c; ++i) {
+                const uint32_t ek = __atomic_load_n(&page->entries[i].key, __ATOMIC_RELAXED);
+                const uint32_t ef = __atomic_load_n(&page->entries[i].flags, __ATOMIC_RELAXED);
+                if (ef == META_ENTRY_TOMBSTONE && ek == key) {
+                    tombstoned = true;
+                    break;
+                }
+                if (ef == META_ENTRY_ACTIVE && ek == key) {
+                    const uint16_t eo = __atomic_load_n(&page->entries[i].offset, __ATOMIC_RELAXED);
+                    const uint16_t el = __atomic_load_n(&page->entries[i].length, __ATOMIC_RELAXED);
+                    if (el == 0 || el > MAX_META_VALUE_SIZE ||
+                        uint32_t(eo) + el > META_ARENA_SIZE) {
+                        corrupt = true;
+                        break;
+                    }
+                    AtomicCopyFromShared(localBuf, page->arena + eo, el);
+                    len = el;
+                    found = true;
+                    break;
+                }
+            }
+            __atomic_thread_fence(__ATOMIC_ACQUIRE);
+            const uint32_t s2 = __atomic_load_n(&page->seq, __ATOMIC_ACQUIRE);
+            if (s1 != s2) {
+                sched_yield();
+                continue;
+            }
+            if (corrupt) {
+                logMeta(INVALID, 0);
+                return INVALID;
+            }
+            if (!found) {
+                if (tombstoned || !SynthesizeDefaultMetadata(h, key, localBuf, len)) {
+                    logMeta(UNSUPPORTED, 0);
+                    return UNSUPPORTED;
+                }
+            }
+            try {
+                value.assign(localBuf, localBuf + len);
+            } catch (...) {
+                logMeta(NOMEM, 0);
+                return NOMEM;
+            }
+            logMeta(OK, len);
+            return OK;
+        }
+        logMeta(BUSY, 0);
+        return BUSY;
+    }
+
+    int32_t ListMetadataKeys(const BufferHandle &h, std::vector<uint32_t> &keys) override
+    {
+        TailPageMapping m(h, false);
+        if (!m.HeaderValid()) {
+            return UNSUPPORTED;
+        }
+        const MetadataPage *page = m.page;
+        uint32_t localKeys[MAX_META_KEYS]{};
+
+        for (int retry = 0; retry < 1024; ++retry) {
+            const uint32_t s1 = __atomic_load_n(&page->seq, __ATOMIC_ACQUIRE);
+            if (s1 & 1U) {
+                sched_yield();
+                continue;
+            }
+            const uint32_t c = __atomic_load_n(&page->count, __ATOMIC_RELAXED);
+            if (c > MAX_META_KEYS) {
+                sched_yield();
+                continue;
+            }
+            uint32_t n = 0;
+            for (uint32_t i = 0; i < c; ++i) {
+                const uint32_t ef = __atomic_load_n(&page->entries[i].flags, __ATOMIC_RELAXED);
+                const uint32_t ek = __atomic_load_n(&page->entries[i].key, __ATOMIC_RELAXED);
+                if (ef == 1U && ek >= 1U) {
+                    localKeys[n++] = ek;
+                }
+            }
+            __atomic_thread_fence(__ATOMIC_ACQUIRE);
+            const uint32_t s2 = __atomic_load_n(&page->seq, __ATOMIC_ACQUIRE);
+            if (s1 != s2) {
+                sched_yield();
+                continue;
+            }
+            try {
+                keys.assign(localKeys, localKeys + n);
+            } catch (...) {
+                return NOMEM;
+            }
+            return OK;
+        }
+        return BUSY;
+    }
+
+    int32_t EraseMetadataKey(const BufferHandle &h, uint32_t key) override
+    {
+        if (!KnownMetadata(key)) {
+            return UNSUPPORTED;
+        }
+        TailPageMapping m(h, true);
+        if (!m.HeaderValid()) {
+            return UNSUPPORTED;
+        }
+        if (!m.locked) {
+            return BUSY;
+        }
+        MetadataPage *page = m.page;
+        uint32_t c = __atomic_load_n(&page->count, __ATOMIC_RELAXED);
+        if (c > MAX_META_KEYS) {
+            return INVALID;
+        }
+        const uint32_t s = __atomic_load_n(&page->seq, __ATOMIC_RELAXED);
+        if (s & 1U) {
+            return BUSY;
+        }
+
+        int foundIdx = -1;
+        for (uint32_t i = 0; i < c; ++i) {
+            const uint32_t ef = __atomic_load_n(&page->entries[i].flags, __ATOMIC_RELAXED);
+            const uint32_t ek = __atomic_load_n(&page->entries[i].key, __ATOMIC_RELAXED);
+            if ((ef == META_ENTRY_ACTIVE || ef == META_ENTRY_TOMBSTONE) && ek == key) {
+                foundIdx = static_cast<int>(i);
+                break;
+            }
+        }
+        uint8_t dummyBuf[MAX_META_VALUE_SIZE]{};
+        uint16_t dummyLen = 0;
+        const bool hasDefault = SynthesizeDefaultMetadata(h, key, dummyBuf, dummyLen);
+        if (foundIdx < 0) {
+            if (!hasDefault) {
+                return OK;
+            }
+            int freeSlot = -1;
+            for (uint32_t i = 0; i < c; ++i) {
+                if (__atomic_load_n(&page->entries[i].flags, __ATOMIC_RELAXED) == 0U) {
+                    freeSlot = static_cast<int>(i);
+                    break;
+                }
+            }
+            if (freeSlot < 0 && c >= MAX_META_KEYS) {
+                return OK;
+            }
+            __atomic_store_n(&page->seq, s + 1U, __ATOMIC_RELEASE);
+            __atomic_thread_fence(__ATOMIC_ACQ_REL);
+            const uint32_t slot = (freeSlot >= 0) ? static_cast<uint32_t>(freeSlot) : c;
+            if (freeSlot < 0) {
+                __atomic_store_n(&page->count, c + 1U, __ATOMIC_RELAXED);
+            }
+            __atomic_store_n(&page->entries[slot].key, key, __ATOMIC_RELAXED);
+            __atomic_store_n(&page->entries[slot].offset, static_cast<uint16_t>(0U), __ATOMIC_RELAXED);
+            __atomic_store_n(&page->entries[slot].length, static_cast<uint16_t>(0U), __ATOMIC_RELAXED);
+            __atomic_store_n(&page->entries[slot].flags, META_ENTRY_TOMBSTONE, __ATOMIC_RELAXED);
+            __atomic_thread_fence(__ATOMIC_RELEASE);
+            __atomic_store_n(&page->seq, s + 2U, __ATOMIC_RELEASE);
+            return OK;
+        }
+        if (__atomic_load_n(&page->entries[foundIdx].flags, __ATOMIC_RELAXED) == META_ENTRY_TOMBSTONE) {
+            return OK;
+        }
+
+        __atomic_store_n(&page->seq, s + 1U, __ATOMIC_RELEASE);
+        __atomic_thread_fence(__ATOMIC_ACQ_REL);
+        const uint32_t idx = static_cast<uint32_t>(foundIdx);
+        if (hasDefault) {
+            __atomic_store_n(&page->entries[idx].key, key, __ATOMIC_RELAXED);
+            __atomic_store_n(&page->entries[idx].offset, static_cast<uint16_t>(0U), __ATOMIC_RELAXED);
+            __atomic_store_n(&page->entries[idx].length, static_cast<uint16_t>(0U), __ATOMIC_RELAXED);
+            __atomic_store_n(&page->entries[idx].flags, META_ENTRY_TOMBSTONE, __ATOMIC_RELAXED);
+        } else {
+            for (uint32_t i = idx; i + 1 < c; ++i) {
+                const uint32_t nk = __atomic_load_n(&page->entries[i + 1].key, __ATOMIC_RELAXED);
+                const uint16_t no = __atomic_load_n(&page->entries[i + 1].offset, __ATOMIC_RELAXED);
+                const uint16_t nl = __atomic_load_n(&page->entries[i + 1].length, __ATOMIC_RELAXED);
+                const uint32_t nf = __atomic_load_n(&page->entries[i + 1].flags, __ATOMIC_RELAXED);
+                __atomic_store_n(&page->entries[i].key, nk, __ATOMIC_RELAXED);
+                __atomic_store_n(&page->entries[i].offset, no, __ATOMIC_RELAXED);
+                __atomic_store_n(&page->entries[i].length, nl, __ATOMIC_RELAXED);
+                __atomic_store_n(&page->entries[i].flags, nf, __ATOMIC_RELAXED);
+            }
+            --c;
+            __atomic_store_n(&page->entries[c].key, 0U, __ATOMIC_RELAXED);
+            __atomic_store_n(&page->entries[c].offset, static_cast<uint16_t>(0U), __ATOMIC_RELAXED);
+            __atomic_store_n(&page->entries[c].length, static_cast<uint16_t>(0U), __ATOMIC_RELAXED);
+            __atomic_store_n(&page->entries[c].flags, 0U, __ATOMIC_RELAXED);
+            __atomic_store_n(&page->count, c, __ATOMIC_RELAXED);
+        }
+        CompactArena(page);
+        __atomic_thread_fence(__ATOMIC_RELEASE);
+        __atomic_store_n(&page->seq, s + 2U, __ATOMIC_RELEASE);
+        return OK;
+    }
+
+    int32_t GetImageLayout(const BufferHandle &h, V1_2::ImageLayout &layout) const override
+    {
+        if (!Valid(h)) {
+            return INVALID;
+        }
+        const uint32_t fmt = NormalizeLegacyPixelFormat(static_cast<uint32_t>(h.format));
+        const uint32_t stride = static_cast<uint32_t>(h.stride);
+        const uint32_t height = static_cast<uint32_t>(h.height);
+
+        try {
+            // Match donor Huawei V1_2::ImagePlane contract:
+            //   hStride (+0x04 -> OH_NativeBuffer_Plane.rowStride)    = horizontal sample byte step (+dx)
+            //   vStride (+0x08 -> OH_NativeBuffer_Plane.columnStride) = vertical row byte pitch (+dy)
+            // YUV planar/semi-planar always returns 3 planes in fixed [0]=Y, [1]=Cb(U), [2]=Cr(V) order.
+            std::vector<V1_2::ImagePlane> planes;
+            const uint64_t mod = ExtractHandleModifier(h);
+            if (mod != DIJUN_MOD_LINEAR) {
+                // Single combined AFBC header+payload stream (DRM num_planes == 1)
+                const uint32_t elem = IsYuvPlanarOrSemi(fmt) ? (IsP010(fmt) ? 2U : 1U) : BytesPerPixel(fmt);
+                planes.push_back({0U, elem, stride});
+            } else if (fmt == FMT_BLOB || Is1dYuvStorage(fmt, height, h.usage)) {
+                planes.push_back({0U, 1U, stride});
+            } else if (IsYuvPlanarOrSemi(fmt)) {
+                const uint32_t sampleBytes = IsP010(fmt) ? 2U : 1U;
+                uint64_t usableCap = static_cast<uint64_t>(h.size);
+                TailPageMapping tailCheck(h, false);
+                if (tailCheck.HeaderValid() && usableCap >= PAGE_SIZE_BYTES) {
+                    usableCap -= PAGE_SIZE_BYTES;
+                }
+                uint32_t sliceHeight = ExtractHandleSliceHeight(h, height);
+                uint64_t luma64 = uint64_t(stride) * uint64_t(sliceHeight);
+                const uint32_t chromaH = IsYuv420(fmt) ? ((height + 1U) / 2U) : height;
+                if (IsPlanar420(fmt) || IsPlanar422(fmt)) {
+                    const uint32_t chromaStride = stride / 2U;
+                    const uint64_t csCoded64 = uint64_t(chromaStride) *
+                        uint64_t(IsYuv420(fmt) ? ((sliceHeight + 1U) / 2U) : sliceHeight);
+                    const uint64_t csActive64 = uint64_t(chromaStride) * uint64_t(chromaH);
+                    if (sliceHeight > height && luma64 + csCoded64 + csActive64 > usableCap) {
+                        sliceHeight = height;
+                        luma64 = uint64_t(stride) * uint64_t(height);
+                    }
+                    const uint64_t csFinalCoded = uint64_t(chromaStride) *
+                        uint64_t(IsYuv420(fmt) ? ((sliceHeight + 1U) / 2U) : sliceHeight);
+                    if (luma64 > usableCap || luma64 > UINT32_MAX ||
+                        csFinalCoded > UINT32_MAX || csActive64 > UINT32_MAX ||
+                        csFinalCoded > usableCap - luma64 ||
+                        csActive64 > usableCap - luma64 - csFinalCoded) {
+                        return INVALID;
+                    }
+                    const uint32_t luma = static_cast<uint32_t>(luma64);
+                    const uint32_t chromaStep = static_cast<uint32_t>(csFinalCoded);
+                    planes.reserve(3);
+                    planes.push_back({0U, sampleBytes, stride});
+                    const bool isCrFirst = (fmt == 29U || fmt == 27U);
+                    if (isCrFirst) {
+                        planes.push_back({luma + chromaStep, 1U, chromaStride}); // Cb (U)
+                        planes.push_back({luma, 1U, chromaStride});              // Cr (V)
+                    } else {
+                        planes.push_back({luma, 1U, chromaStride});              // Cb (U)
+                        planes.push_back({luma + chromaStep, 1U, chromaStride}); // Cr (V)
+                    }
+                } else {
+                    const uint32_t chromaElem = IsP010(fmt) ? 4U : 2U;
+                    const uint64_t chromaBytes64 = uint64_t(stride) * uint64_t(chromaH);
+                    if (sliceHeight > height && luma64 + chromaBytes64 > usableCap) {
+                        sliceHeight = height;
+                        luma64 = uint64_t(stride) * uint64_t(height);
+                    }
+                    if (luma64 > usableCap || luma64 > UINT32_MAX ||
+                        chromaBytes64 > usableCap - luma64 ||
+                        luma64 + uint64_t(sampleBytes) > UINT32_MAX) {
+                        return INVALID;
+                    }
+                    const uint32_t luma = static_cast<uint32_t>(luma64);
+                    planes.reserve(3);
+                    planes.push_back({0U, sampleBytes, stride});
+                    const bool isCrFirst = (fmt == 25U || fmt == 36U || fmt == 23U);
+                    if (isCrFirst) {
+                        planes.push_back({luma + sampleBytes, chromaElem, stride}); // Cb (U)
+                        planes.push_back({luma, chromaElem, stride});               // Cr (V)
+                    } else {
+                        planes.push_back({luma, chromaElem, stride});               // Cb (U)
+                        planes.push_back({luma + sampleBytes, chromaElem, stride}); // Cr (V)
+                    }
+                }
+            } else {
+                planes.push_back({0U, BytesPerPixel(fmt), stride});
+            }
+            layout.pixelFormat = fmt;
+            layout.planes = std::move(planes);
+            return OK;
+        } catch (...) {
+            return NOMEM;
+        }
+    }
+
+    int32_t IsSupportAllocPassthrough(const AllocInfo &) const override
+    {
+        return UNSUPPORTED; // Strictly DISPLAY_NOT_SUPPORT (-5)
+    }
+};
+
+static_assert(sizeof(BufferHandle) == 56, "BufferHandle ABI size mismatch");
+static_assert(sizeof(AllocInfo) == 24, "AllocInfo ABI size mismatch");
+static_assert(sizeof(V1_2::ImagePlane) == 16, "ImagePlane ABI size mismatch");
+
+__attribute__((constructor)) static void DijunBufferVdiOnLoad()
+{
+    dijun_buf_log::EmitIdentityOnce("constructor");
+}
+
+} // namespace
+
+extern "C" IDisplayBufferVdi *CreateDisplayBufferVdi()
+{
+    dijun_buf_log::EmitIdentityOnce("CreateDisplayBufferVdi");
+    return new (std::nothrow) LinearBuffer;
+}
+
+extern "C" void DestroyDisplayBufferVdi(IDisplayBufferVdi *vdi)
+{
+    delete vdi;
+}
+
+#ifdef DIJUN_HOST_TEST
+extern "C" void dijun_buffer_set_afbc_override_for_test(int mode)
+{
+    g_testAfbcOverride.store(mode, std::memory_order_release);
+}
+#endif
+
+} // namespace OHOS::HDI::Display::Buffer::V1_0

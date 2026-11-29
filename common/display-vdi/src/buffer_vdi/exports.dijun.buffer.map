@@ -1,0 +1,6 @@
+{
+    global:
+        CreateDisplayBufferVdi;
+        DestroyDisplayBufferVdi;
+    local: *;
+};

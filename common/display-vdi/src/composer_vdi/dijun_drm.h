@@ -1,0 +1,830 @@
+/*
+ * dijun DRM composer VDI —— KMS 核心接口（Stage D1+ / OS4 6.18 满血版）。
+ *
+ * 覆盖：
+ *   1. 首帧 + 4 帧交接、单 /dev/dri/card0 FD（运行期零 close(card0)）、GEM/FB/Blob 零泄漏；
+ *   2. 校准版 16B plane_ext_state + 72B crtc_ext_state、"cmdlist_node_id" = (rch_id<<32)
+ *      动态 10-RCH 池化分配器（Video RCH {1,3,7,8}=0x18a，Graphic RCH {0,2,4,5,6,9}=0x275）；
+ *   3. BufferHandle reserve[] (0x444A4D44u) + RGB 16 / YUV 8 无 YTR AFBC 6.18 白名单与
+ *      ADDFB2 DRM_MODE_FB_MODIFIERS（区分 AFBC 单平面与线性多平面 YUV）；
+ *   4. DRM_CLIENT_CAP_WRITEBACK_CONNECTORS=5 + WB0（CRTC-1 在线克隆）/ WB1（CRTC-2 离线回写）；
+ *   5. 10-bit P010/AB30、PrePQ (Y2R/SCALER/TM)、PostPQ 3x4 色彩变换、DSI-1 Peak HDR
+ *      (mi_disp feat 27, BRI=0 强制清零)、DP-1 hdr_metadata、dp_extended.conf 镜像/扩展热切
+ *      与 DP-1 EDID 音频状态文件通知（供 MI2S0 路由切换）。
+ */
+#ifndef DIJUN_DRM_H
+#define DIJUN_DRM_H
+
+#include <stdbool.h>
+#include <stdint.h>
+
+#include "dijun_aod_ipc.h"
+#include "dijun_aod_renderer.h"
+#include "uapi/dijun_drm_uapi.h"
+
+#ifdef __cplusplus
+extern "C" {
+#endif
+
+#define DIJUN_VDI_MAX_MODES 24
+#define DIJUN_VDI_MAX_FB 2
+#define DIJUN_VDI_MAX_SOLID_FBS 4
+#define DIJUN_VDI_SOLID_FB_DIM 512u
+#define DIJUN_VDI_MAX_PLANES 10
+#define DIJUN_VDI_REQ_OBJ 32
+#define DIJUN_VDI_REQ_PROP 384
+#define DIJUN_VDI_CARD_PATH "/dev/dri/card0"
+#define DIJUN_VDI_MAX_CONNECTORS 16
+#define DIJUN_VDI_MAX_WB_CONNECTORS 2
+
+#define DIJUN_OVERLAY_CONF_PATH "/data/vendor/dijun/dpu_overlay.conf"
+#define DIJUN_OVERLAY_CONF_FALLBACK_PATH "/data/local/tmp/dpu_overlay.conf"
+
+#define DIJUN_DP_EXTENDED_CONF_PATH "/data/vendor/dijun/dp_extended.conf"
+#define DIJUN_DP_EXTENDED_CONF_FALLBACK_PATH "/data/local/tmp/dp_extended.conf"
+
+#define DIJUN_DP_AUDIO_STATE_PATH "/data/vendor/dijun/dp_audio.state"
+#define DIJUN_DP_AUDIO_STATE_FALLBACK_PATH "/data/vendor/dijun/dp_audio.state.fallback"
+
+#define DIJUN_LTPO_MODES_CONF_PATH "/data/vendor/dijun/ltpo_modes.conf"
+#define DIJUN_LTPO_MODES_RO_CONF_PATH "/vendor/etc/display/ltpo_modes.conf"
+#define DIJUN_LTPO_PHASEB_STATE_PATH "/data/vendor/dijun/ltpo_phaseb.state"
+#define DIJUN_PERF_STATUS_PATH "/data/vendor/dijun/perf_daemon.status"
+
+/* Wave 4.7 LTPO Phase B DDIC self-refresh & 32ms hardware fuse constants */
+#define DIJUN_VDI_MAX_DDIC_MODES 8
+#define DIJUN_LTPO_HSKEW_IDLE_60_TO_10HZ 0x5e0au
+#define DIJUN_LTPO_HSKEW_IDLE_60_TO_1HZ  0x5e01u
+#define DIJUN_LTPO_HSKEW_AUTO_60_TO_10HZ 0x9e0au
+#define DIJUN_LTPO_HSKEW_AUTO_120_TO_30HZ 0xbc1eu
+#define DIJUN_LTPO_IC_DIMMING_DBV_THRESHOLD 411u /* o2s_phone_overlay.dts: 0x19b */
+#define DIJUN_LTPO_PHASEB_DEFAULT_IDLE_MS 1500u
+#define DIJUN_LTPO_PHASEB_MIN_IDLE_MS 100u
+#define DIJUN_LTPO_PHASEB_MAX_IDLE_MS 60000u
+#define DIJUN_LTPO_PHASEB_DEFAULT_FUSE_MS 32u
+#define DIJUN_LTPO_PHASEB_MAX_FUSE_MS 64u
+#define DIJUN_LTPO_PHASEB_DEFAULT_MAX_ERRORS 3u
+#define DIJUN_LTPO_PERF_STATUS_MAX_AGE_MS 15000u
+#define DIJUN_LTPO_PHASEB_DEFAULT_POLL_MS 250u
+
+enum dijun_phaseb_action {
+	DIJUN_PHASEB_ACTION_NONE = 0,
+	DIJUN_PHASEB_ACTION_ENTER = 1,
+	DIJUN_PHASEB_ACTION_LEAVE = 2,
+};
+
+enum dijun_phaseb_fuse_reason {
+	DIJUN_PHASEB_FUSE_NONE = 0,
+	DIJUN_PHASEB_FUSE_LATENCY = 1,
+	DIJUN_PHASEB_FUSE_EBUSY = 2,
+	DIJUN_PHASEB_FUSE_IOCTL_ERR = 3,
+	DIJUN_PHASEB_FUSE_UNSUPPORTED = 4,
+};
+
+#define DIJUN_VDI_WAIT_STEP_MS 100u
+#define DIJUN_VDI_WAIT_BUDGET_MS 5000u
+#define DIJUN_VDI_WAIT_BUDGET_DEGRADED_MS 1500u
+#define DIJUN_VDI_WAIT_STATE_PATH "/data/local/tmp/dijun-vdi-wait.state"
+
+#define DIJUN_VDI_FRAME_LOG_BURST 5u
+#define DIJUN_VDI_FRAME_LOG_PERIOD 600u
+#define DIJUN_VDI_MODE_DOWN_COALESCE_MS 1500u
+
+/* OLED 分段背光常量：Normal 1..57800 -> 15..5460 (0x1554), HBM 57801..65535 -> 5461..16383 */
+#define DIJUN_BL_NORMAL_INPUT_MAX 57800u
+#define DIJUN_BL_INPUT_MAX 65535u
+#define DIJUN_BL_NORMAL_MIN 15u
+#define DIJUN_BL_NORMAL_MAX 5460u
+#define DIJUN_BL_HBM_MIN 5461u
+#define DIJUN_BL_HW_MAX_DEFAULT 16383u
+
+enum dijun_vdi_stage {
+	DIJUN_STAGE_NONE = 0,
+	DIJUN_STAGE_OPEN,
+	DIJUN_STAGE_SET_CLIENT_CAP,
+	DIJUN_STAGE_SET_MASTER,
+	DIJUN_STAGE_GET_RESOURCES,
+	DIJUN_STAGE_GET_CONNECTOR,
+	DIJUN_STAGE_NO_CONNECTED_DSI,
+	DIJUN_STAGE_NO_MODES,
+	DIJUN_STAGE_GET_ENCODER,
+	DIJUN_STAGE_GET_CRTC,
+	DIJUN_STAGE_GET_PLANE,
+	DIJUN_STAGE_CRTC_PROP,
+	DIJUN_STAGE_CONNECTOR_PROP,
+	DIJUN_STAGE_PLANE_PROP,
+	DIJUN_STAGE_MODE_BLOB,
+	DIJUN_STAGE_CREATE_DUMB,
+	DIJUN_STAGE_MAP_DUMB,
+	DIJUN_STAGE_ADD_FB,
+	DIJUN_STAGE_COMMIT,
+	DIJUN_STAGE_HANDOFF_TIMEOUT,
+	DIJUN_STAGE_NO_CONNECTED_DSI_TIMEOUT,
+	DIJUN_STAGE_COUNT
+};
+
+struct dijun_vdi_mode {
+	uint32_t width;
+	uint32_t height;
+	uint32_t refresh;
+	uint32_t vblank_hz;
+	uint32_t ddic_mode;
+	uint32_t id;
+	uint32_t type;
+	uint32_t clock;
+	uint32_t raw_bytes[17]; /* struct drm_mode_modeinfo (68 bytes) */
+};
+
+struct dijun_vdi_ddic_mode {
+	uint32_t width;
+	uint32_t height;
+	uint32_t sf_hz;
+	uint32_t ddic_min_hz;
+	uint16_t hskew;
+	uint8_t is_idle;
+	uint8_t pad;
+	uint32_t blob_id;
+	uint32_t raw_bytes[17]; /* struct drm_mode_modeinfo (68 bytes) */
+};
+
+struct dijun_vdi_ltpo_conf {
+	int conf_present;
+	uint32_t extra_modes_mask; /* bit0=24Hz, bit1=40Hz */
+	int phase_b_vrr;
+	int idle_stepdown;
+	uint32_t idle_ms;
+	uint32_t min_bl_threshold;
+	uint32_t fuse_timeout_ms;
+	uint32_t max_consec_errors;
+	uint32_t min_vrr_hz;
+	uint16_t target_hskew;
+	uint16_t pad;
+	uint32_t perf_status_max_age_ms;
+	int has_mode_down_debounce_ms;
+	uint32_t mode_down_debounce_ms;
+};
+
+struct dijun_vdi_phaseb_env {
+	struct dijun_vdi_ltpo_conf conf;
+	int bl_readable;
+	uint32_t hw_backlight;
+	int perf_status_fresh;
+	int perf_interactive_locked;
+};
+
+struct dijun_vdi_client_buffer {
+	int32_t fd;
+	int32_t width;
+	int32_t height;
+	int32_t stride;
+	int32_t format; /* OHOS PIXEL_FMT_* */
+};
+
+struct dijun_vdi_layer_commit {
+	uint32_t plane_index;
+	uint32_t layer_id;
+	int32_t fd;
+	int32_t acquire_fence_fd;
+	int32_t width;
+	int32_t height;
+	int32_t stride;
+	int32_t format;    /* OHOS PIXEL_FMT_* */
+	uint64_t modifier; /* DRM_FORMAT_MOD_* (0 = linear) */
+	int32_t src_x;
+	int32_t src_y;
+	int32_t src_w;
+	int32_t src_h;
+	int32_t dst_x;
+	int32_t dst_y;
+	int32_t dst_w;
+	int32_t dst_h;
+	uint32_t zpos;
+	uint32_t alpha;
+	uint32_t blend_mode;
+	uint32_t rotation;
+	int32_t assigned_rch_id; /* -1 = use static/default, 0..9 = dynamic RCH pool */
+	int32_t color_space;     /* 0=BT709/sRGB, 1=BT601, 2=BT2020_HLG, 3=BT2020_PQ */
+	int32_t is_hdr_layer;    /* 1 = enable PrePQ PLANE_COLOR_TM */
+	float hdr_headroom;      /* >1.0f for UltraHDR GainMap / HDR layer local peak */
+	uint32_t prebuilt_fb_id; /* Non-zero = persistent internal FB (e.g. SOLID_COLOR dumb FB) */
+};
+
+struct dijun_vdi_plane {
+	uint32_t id;
+	uint32_t possible_crtcs;
+	uint32_t type;
+	uint32_t rch_id;
+	int has_rch_id;
+	int has_cmdlist_node_id;
+	int is_video;
+	int supports_rgb;
+	int supports_10bit;
+	int supports_yuv;
+
+	uint32_t fb_id_prop;
+	uint32_t crtc_id_prop;
+	uint32_t src_x_prop;
+	uint32_t src_y_prop;
+	uint32_t src_w_prop;
+	uint32_t src_h_prop;
+	uint32_t crtc_x_prop;
+	uint32_t crtc_y_prop;
+	uint32_t crtc_w_prop;
+	uint32_t crtc_h_prop;
+	uint32_t zpos_prop;
+	uint32_t alpha_prop;
+	uint32_t blend_mode_prop;
+	uint32_t rotation_prop;
+	uint32_t rotation_supported_mask;
+	uint32_t acquire_fence_fd_prop;
+	uint32_t ext_state_prop;
+	uint32_t sharefd_prop;
+	uint32_t sram_prop;
+	uint32_t cmdlist_node_id_prop;
+
+	/* Stage D1+ PrePQ properties (Video RCH {1,3,7,8}) */
+	uint32_t prepq_y2r_en_prop;
+	uint32_t prepq_y2r_prop;
+	uint32_t prepq_scaler_en_prop;
+	uint32_t prepq_scaler_prop;
+	uint32_t prepq_tm_en_prop;
+	uint32_t prepq_tm_prop;
+
+	uint32_t active_fb_id;
+	int32_t active_rch_id;
+	uint32_t active_y2r_blob;
+	uint32_t active_scaler_blob;
+	uint32_t active_tm_blob;
+};
+
+struct dijun_wb_connector {
+	int present;
+	int32_t hw_wb_id; /* 0 = WB0 (CRTC-1 online clone), 1 = WB1 (CRTC-2 offline) */
+	uint32_t connector_id;
+	uint32_t encoder_id;
+	uint32_t possible_crtcs;
+	uint32_t crtc_id_prop;
+	uint32_t wb_fb_id_prop;
+	uint32_t wb_out_fence_prop;
+};
+
+struct dijun_wb_engine {
+	int initialized;
+	int wb_cap_set;
+	uint32_t crtc2_id;
+	uint32_t crtc2_index;
+	uint32_t crtc2_active_prop;
+	uint32_t crtc2_mode_id_prop;
+	uint32_t crtc2_out_fence_prop;
+	uint32_t crtc2_release_fence_prop;
+	uint32_t crtc2_update_en_prop;
+	uint32_t crtc2_ext_state_prop;
+	uint32_t crtc2_frame_no_prop;
+	uint64_t crtc2_frame_no;
+	struct dijun_dpu_crtc_ext_state_618 crtc2_ext;
+	uint32_t hw_plane_count;
+	struct dijun_vdi_plane hw_planes[DIJUN_VDI_MAX_PLANES];
+	struct dijun_dpu_plane_ext_state_618 plane_ext[DIJUN_VDI_MAX_PLANES];
+	struct dijun_dpu_sram_param plane_sram[DIJUN_VDI_MAX_PLANES];
+	struct dijun_wb_connector wb[DIJUN_VDI_MAX_WB_CONNECTORS]; /* [0]=WB0, [1]=WB1 */
+	uint32_t cached_mode_blob;
+	uint32_t cached_mode_w;
+	uint32_t cached_mode_h;
+	uint32_t active_wb1_fb_id;
+	uint16_t active_rch_mask;
+	uint32_t offline_commits;
+	uint32_t online_clone_commits;
+};
+
+struct dijun_edid_audio_info {
+	int connected;
+	int audio_supported;
+	uint32_t sad_count;
+	uint32_t max_channels;
+	uint32_t sample_rates_mask;
+};
+
+struct dijun_vdi_vblank_event {
+	uint64_t sequence;
+	uint64_t time_ns;
+	uint64_t user_data;
+};
+
+struct dijun_vdi_hdr_caps {
+	int hdr_supported;
+	int hdr10_plus_supported;
+	int spatial_dap_vision_supported;
+	int hdr_vivid_supported;
+	uint32_t eotf_mask;
+	float max_lum;
+	float max_avg_lum;
+	float min_lum;
+	uint32_t aod_mode;
+};
+
+struct dijun_vdi_hdr_meta_input {
+	uint32_t eotf;
+	float red_x;
+	float red_y;
+	float green_x;
+	float green_y;
+	float blue_x;
+	float blue_y;
+	float white_x;
+	float white_y;
+	float max_lum;
+	float min_lum;
+	float max_cll;
+	float max_fall;
+	float sdr_ratio;
+	uint32_t peak_nit;
+	uint32_t dyn_size;
+	uint8_t dyn_data[DIJUN_DP_MAX_METADATA_SIZE];
+};
+
+struct dijun_vdi {
+	int fd;
+	int shared_fd;     /* 1 = 借用主屏 card0 fd，绝不 close / DROP_MASTER */
+	int is_external;   /* 1 = Type-C DP-1 / HDMI-A 外接副屏 */
+	int init_state;    /* 0 = 未初始化，1 = 已初始化，-1 = 初始化失败 */
+	int fail_stage;
+	int fail_errno;
+
+	uint32_t reserved_crtc_mask;
+	uint32_t reserved_plane_ids[DIJUN_VDI_MAX_PLANES];
+	uint32_t reserved_plane_count;
+
+	uint32_t crtc_id;
+	uint32_t crtc_index;
+	uint32_t connector_id;
+	uint32_t encoder_id;
+	uint32_t plane_id;
+	uint32_t mm_width;
+	uint32_t mm_height;
+	uint32_t connector_type;
+
+	uint32_t hw_plane_count;
+	int video_plane_idx;
+	int has_cmdlist_rch_pool;
+	uint16_t active_rch_mask;
+	struct dijun_vdi_plane hw_planes[DIJUN_VDI_MAX_PLANES];
+
+	uint32_t mode_count;
+	struct dijun_vdi_mode modes[DIJUN_VDI_MAX_MODES];
+	uint32_t selected_mode;
+	uint32_t hw_mode;
+	uint32_t hw_mode_blob;
+	uint32_t mode_blob;
+	uint32_t mode_blobs[DIJUN_VDI_MAX_MODES];
+	int has_pending_mode;
+	uint32_t pending_mode_id;
+	int pending_mode_due_ms;
+	uint32_t mode_down_debounce_ms;
+	int mode_down_debounce_configured;
+	uint32_t frame_commit_count;
+	uint32_t modeset_exec_count;
+	uint32_t modeset_coalesced_count;
+	uint32_t errno_22_count;
+	uint32_t bw_log_count;
+	uint32_t test_only_pass_count;
+	uint32_t test_only_fail_count;
+	int last_commit_was_layers;
+	uint32_t last_layer_count;
+	uint64_t last_client_modifier;
+	int32_t last_client_rch_id;
+	struct dijun_vdi_layer_commit last_layers[DIJUN_VDI_MAX_PLANES];
+
+	uint32_t crtc_active_prop;
+	uint32_t crtc_mode_id_prop;
+	uint32_t crtc_out_fence_prop;
+	uint32_t crtc_present_fence_prop;
+	uint32_t crtc_release_fence_prop;
+	uint32_t crtc_mul_matrix_prop;
+	uint32_t crtc_mul_matrix_en_prop;
+	uint32_t crtc_color_matrix_prop;
+	uint32_t crtc_color_matrix_en_prop;
+	uint32_t crtc_update_en_prop;
+	uint32_t crtc_ext_state_prop;
+	uint32_t crtc_frame_no_prop;
+	uint32_t conn_crtc_id_prop;
+	uint32_t conn_power_mode_prop;
+	uint32_t conn_panel_caps_prop;
+	uint64_t conn_panel_caps_blob_id;
+	uint32_t conn_edid_prop;
+	uint64_t conn_edid_blob_id;
+	uint32_t conn_hdr_output_meta_prop;
+	uint32_t conn_dp_hdr_caps_prop;
+	uint64_t conn_dp_hdr_caps_blob_id;
+	uint32_t conn_dp_hdr_meta_prop;
+
+	uint32_t plane_fb_id_prop;
+	uint32_t plane_crtc_id_prop;
+	uint32_t plane_src_x_prop;
+	uint32_t plane_src_y_prop;
+	uint32_t plane_src_w_prop;
+	uint32_t plane_src_h_prop;
+	uint32_t plane_crtc_x_prop;
+	uint32_t plane_crtc_y_prop;
+	uint32_t plane_crtc_w_prop;
+	uint32_t plane_crtc_h_prop;
+	uint32_t plane_ext_state_prop;
+	uint32_t plane_sharefd_prop;
+
+	uint64_t xring_frame_no;
+	uint32_t last_voted_bw_mbs;
+	int bw_voted;
+	int bw_unsupported;
+	struct dijun_dpu_crtc_ext_state_618 crtc_ext;
+	struct dijun_dpu_plane_ext_state_618 plane_ext[DIJUN_VDI_MAX_PLANES];
+	struct dijun_dpu_sram_param plane_sram[DIJUN_VDI_MAX_PLANES];
+
+	uint32_t fb_id[DIJUN_VDI_MAX_FB];
+	uint32_t gem_handle[DIJUN_VDI_MAX_FB];
+	uint32_t pitch[DIJUN_VDI_MAX_FB];
+	uint32_t fb_width;
+	uint32_t fb_height;
+
+	uint32_t active_client_fb;
+	uint32_t matrix_blob;
+	uint32_t color_matrix_blob;
+	int color_transform_en;
+	int color_transform_dirty;
+	struct dijun_dpu_post_matrix_3x4_cfg color_transform_cfg;
+	uint32_t hdr_output_blob;
+	int hdr_meta_active;
+	uint32_t peak_hdr_mode;
+	int peak_hdr_hw_enabled;
+	int spatial_dap_vision_active;
+	int spatial_dap_status_hw_enabled;
+	int hdr_vivid_active;
+	float ultrahdr_headroom;
+	uint16_t sdr_ui_oetf_max; /* Independent SDR UI/danmaku headroom cap during Peak HDR */
+	uint32_t cur_backlight_level;
+	int cur_backlight_known;
+	int32_t color_gamut;
+	struct dijun_dp_hdr_static_metadata dp_static_hdr;
+	struct dijun_dp_hdr_dynamic_metadata dp_dyn_hdr;
+	struct dijun_dp_hdr_metadata dp_hdr_meta_pkt;
+	struct hdr_output_metadata std_hdr_meta;
+
+	/* Optional one-shot WB0 online clone capture on CRTC-1 (DP-1) */
+	int wb0_clone_pending;
+	uint32_t wb0_conn_id;
+	uint32_t wb0_crtc_id_prop;
+	uint32_t wb0_fb_id_prop;
+	uint32_t wb0_out_fence_prop;
+	struct dijun_vdi_client_buffer wb0_buf;
+	uint64_t wb0_modifier;
+	uint32_t active_wb0_fb_id;
+	int32_t *wb0_out_fence_ptr;
+
+	struct dijun_edid_audio_info dp_audio;
+
+	int powered_on;
+	uint32_t power_mode;
+	int handoff_done;
+	uint32_t commit_count;
+	uint32_t handoff_release_frame;
+	uint32_t handoff_extra_frames;
+	uint32_t settle_ms;
+	uint32_t handoff_budget_ms;
+	uint32_t handoff_start_ms;
+
+	int vblank_cap_checked;
+	int vblank_in_event_supported;
+
+	uint32_t wait_step_ms;
+	uint32_t wait_budget_ms;
+	int wait_polls;
+	int wait_streak;
+	int caps_set;
+	int master_set;
+	int force_disabled;
+	int force_modeset;
+	int force_attempted;
+	int conn_status;
+	uint32_t conn_modes;
+
+	/* S6-Media + W43 Addon #2: rotation guard, monotonic vsync, 30Hz DOZE & OLED burn-in protection */
+	int aod_enable_override;
+	uint32_t aod_enabled;
+	uint32_t aod_active;
+	uint32_t aod_timed_out;
+	uint32_t aod_max_dwell_ms;
+	uint32_t aod_max_hw_bl;
+	uint32_t aod_doze_bl_mode;
+	uint32_t aod_pref_doze_bl_mode;
+	uint32_t aod_pre_doze_mode_id;
+	int aod_has_pre_doze_mode;
+	uint32_t aod_doze_entries;
+	uint32_t aod_doze_suspend_entries;
+	uint32_t aod_doze_30hz_switches;
+	uint32_t aod_doze_bl_writes;
+	uint32_t aod_timeout_blanks;
+	uint32_t aod_shift_step;
+	int32_t aod_shift_x;
+	int32_t aod_shift_y;
+	uint64_t aod_enter_ms;
+	uint64_t aod_last_shift_ms;
+	uint32_t rot_fallback_count;
+	uint64_t rs_display_prop_val;
+
+	void (*vblank_gate_cb)(void *user, int in_modeset, int powered_on_after);
+	void *vblank_gate_user;
+	uint32_t crop_sanitized_count;
+
+	/* Wave 4.7 LTPO Phase B internal DDIC self-refresh & 32ms hardware fuse state */
+	uint32_t ddic_mode_count;
+	struct dijun_vdi_ddic_mode ddic_modes[DIJUN_VDI_MAX_DDIC_MODES];
+	int phase_b_conf_enabled;
+	int phase_b_active;
+	int phase_b_fused;
+	int phase_b_need_sync_restore;
+	uint32_t phase_b_fuse_reason;
+	uint32_t phase_b_active_ddic_idx;
+	uint16_t phase_b_active_hskew;
+	uint16_t phase_b_pad;
+	uint32_t phase_b_active_ddic_hz;
+	uint32_t phase_b_active_blob;
+	uint32_t phase_b_idle_ms;
+	uint32_t phase_b_min_bl_threshold;
+	uint32_t phase_b_fuse_timeout_us;
+	uint32_t phase_b_max_consec_errors;
+	uint32_t phase_b_consec_errors;
+	uint32_t phase_b_enter_count;
+	uint32_t phase_b_leave_count;
+	uint32_t phase_b_nonblock_commits;
+	uint32_t phase_b_low_bl_blocks;
+	uint64_t phase_b_last_activity_ms;
+	uint64_t phase_b_last_ioctl_us;
+	uint64_t phase_b_max_ioctl_us;
+	uint64_t phase_b_fuse_latency_us;
+	int hw_vsync_event_enabled;
+	int pending_backlight_restore;
+
+	/* Post-Wave 4.8 LTPO 1-120Hz content cadence lock & <2ms touch boost */
+	uint64_t ltpo_last_touch_ns;
+	uint64_t ltpo_last_video_pts_ns;
+	uint64_t ltpo_last_frame_ns;
+	uint64_t ltpo_cadence_start_ns;
+	uint32_t ltpo_avg_frame_us;
+	uint32_t ltpo_detected_fps;
+	uint32_t ltpo_locked_hz;
+	uint32_t ltpo_cadence_frames;
+	uint32_t ltpo_touch_boost_count;
+	int ltpo_idle_stepdown_enabled;
+
+	/* Wave 4.9B Xiaomi o2s 1Hz GRAM Hardware AOD & 512x512 SOLID_COLOR dumb pool */
+	uint32_t aod_fb_id[2];
+	uint32_t aod_gem_handle[2];
+	uint32_t aod_pitch[2];
+	uint64_t aod_dumb_size[2];
+	uint32_t aod_front_idx;
+	uint32_t aod_ambient_lux;
+	uint8_t aod_pocket_occluded;
+	uint8_t aod_force_off;
+	uint8_t aod_hw_gram_mode;
+	uint8_t aod_battery_pct;
+	uint8_t aod_charging;
+	uint8_t aod_tap_session;
+	uint16_t aod_pad0;
+	uint32_t aod_last_opr_ppm;
+	uint32_t aod_gram_flushes;
+	uint32_t aod_settle_us;
+	struct dijun_aod_render_stats aod_last_stats;
+
+	uint32_t solid_fb_id[DIJUN_VDI_MAX_SOLID_FBS];
+	uint32_t solid_gem_handle[DIJUN_VDI_MAX_SOLID_FBS];
+	uint32_t solid_pitch[DIJUN_VDI_MAX_SOLID_FBS];
+	uint64_t solid_dumb_size[DIJUN_VDI_MAX_SOLID_FBS];
+	uint32_t solid_color_argb[DIJUN_VDI_MAX_SOLID_FBS];
+	uint8_t solid_color_valid[DIJUN_VDI_MAX_SOLID_FBS];
+};
+
+struct dijun_vdi_probe {
+	int open_ok;
+	int status;
+	uint32_t modes;
+	uint32_t connector_id;
+	int ready;
+	int force;
+	int rc;
+};
+
+struct dijun_vdi_atomic_req {
+	uint32_t objs[DIJUN_VDI_REQ_OBJ];
+	uint32_t counts[DIJUN_VDI_REQ_OBJ];
+	uint32_t props[DIJUN_VDI_REQ_PROP];
+	uint64_t values[DIJUN_VDI_REQ_PROP];
+	int obj_count;
+	int prop_count;
+};
+
+/* Self-contained unlocked DRM_MODE_ATOMIC_NONBLOCK job for LTPO Phase B worker */
+struct dijun_vdi_phaseb_job {
+	int action; /* enum dijun_phaseb_action */
+	int fd;
+	uint32_t crtc_mode_id_prop;
+	uint32_t target_ddic_idx;
+	uint32_t target_blob_id;
+	uint32_t created_blob_id;
+	uint32_t target_ddic_hz;
+	uint16_t target_hskew;
+	uint16_t pad;
+	uint32_t raw_mode_bytes[17];
+	uint32_t fuse_timeout_us;
+	uint64_t committed_frame_no;
+	struct dijun_dpu_crtc_ext_state_618 crtc_ext;
+	struct dijun_dpu_plane_ext_state_618 plane_ext[DIJUN_VDI_MAX_PLANES];
+	struct dijun_dpu_sram_param plane_sram[DIJUN_VDI_MAX_PLANES];
+	struct dijun_vdi_atomic_req req;
+	int ioctl_rc;
+	int ioctl_errno;
+	uint64_t elapsed_us;
+	char reason[32];
+};
+
+int dijun_vdi_init(struct dijun_vdi *v);
+int dijun_vdi_probe_external_connector(int card_fd, uint32_t *out_conn_id,
+	uint32_t *out_conn_type, int *out_connected, uint32_t *out_modes);
+int dijun_vdi_init_external(struct dijun_vdi *dp, const struct dijun_vdi *primary,
+	uint32_t ext_conn_id);
+void dijun_vdi_detach_external(struct dijun_vdi *dp);
+int dijun_vdi_get_edid(struct dijun_vdi *v, uint8_t *buf, uint32_t cap, uint32_t *out_len);
+
+int dijun_vdi_set_mode(struct dijun_vdi *v, uint32_t mode_id);
+int dijun_vdi_power_on(struct dijun_vdi *v);
+int dijun_vdi_power_off(struct dijun_vdi *v);
+int dijun_vdi_set_power_status(struct dijun_vdi *v, int32_t ohos_status);
+int dijun_vdi_get_power(struct dijun_vdi *v, int32_t *status);
+
+int dijun_vdi_commit_client(struct dijun_vdi *v,
+	const struct dijun_vdi_client_buffer *buffer, int32_t *out_fence);
+int dijun_vdi_commit_client_ex(struct dijun_vdi *v,
+	const struct dijun_vdi_client_buffer *buffer, int32_t acquire_fence,
+	uint64_t modifier, int32_t *out_fence);
+int dijun_vdi_commit_client_rch_fences(struct dijun_vdi *v,
+	const struct dijun_vdi_client_buffer *buffer, int32_t acquire_fence,
+	uint64_t modifier, int32_t rch_id,
+	int32_t *out_present_fence, int32_t *out_release_fence);
+int dijun_vdi_commit_client_rch(struct dijun_vdi *v,
+	const struct dijun_vdi_client_buffer *buffer, int32_t acquire_fence,
+	uint64_t modifier, int32_t rch_id, int32_t *out_fence);
+int dijun_vdi_test_layers(struct dijun_vdi *v,
+	const struct dijun_vdi_layer_commit *layers, uint32_t count);
+int dijun_vdi_commit_layers_fences(struct dijun_vdi *v,
+	const struct dijun_vdi_layer_commit *layers, uint32_t count,
+	int32_t *out_present_fence, int32_t *out_release_fence);
+int dijun_vdi_commit_layers(struct dijun_vdi *v,
+	const struct dijun_vdi_layer_commit *layers, uint32_t count,
+	int32_t *out_present_fence);
+
+void dijun_vdi_fini(struct dijun_vdi *v);
+
+int dijun_vdi_retry_once(struct dijun_vdi *v, struct dijun_vdi_probe *probe);
+uint32_t dijun_vdi_wait_budget_ms(void);
+
+int dijun_vdi_client_fence_owned(struct dijun_vdi *v, int32_t fd);
+void dijun_vdi_close_owned_fence(int32_t fd);
+
+/* 格式、6.18 AFBC 16/8 白名单、10-RCH 动态池与策略配置守门 */
+uint32_t dijun_vdi_pixel_format_to_drm(int32_t ohos_format, int *is_yuv);
+int dijun_vdi_format_is_fp16(int32_t ohos_format);
+int dijun_vdi_format_is_10bit(int32_t ohos_format);
+bool dijun_dpu_is_mod_supported_618(uint32_t drm_fmt, uint64_t mod);
+int dijun_vdi_afbc_modifier_valid(uint64_t modifier, int is_yuv);
+int dijun_dpu_rch_allows_layer(int32_t rch_id, int is_yuv, int rot90,
+	int32_t scale_in_w, int32_t scale_in_h, int32_t dst_w, int32_t dst_h);
+int32_t dijun_dpu_pick_rch_from_pool(int need_video, int is_yuv, int rot90,
+	int32_t scale_in_w, int32_t scale_in_h, int32_t dst_w, int32_t dst_h,
+	uint16_t *io_free_video_mask, uint16_t *io_free_gfx_mask);
+int dijun_vdi_scale_supported(const struct dijun_vdi *v, int plane_index,
+	int is_yuv, int32_t src_w, int32_t src_h, int32_t dst_w, int32_t dst_h);
+int dijun_vdi_sanitize_layer_rects(const struct dijun_vdi *v,
+	struct dijun_vdi_layer_commit *lc);
+int dijun_vdi_read_max_hw_planes(int override_val);
+int dijun_vdi_read_dp_extended_mode(int override_val);
+
+/* Hardware Writeback (WB0 online clone & WB1 offline CRTC-2, SPEC §3) */
+int dijun_vdi_wb_init(struct dijun_wb_engine *wb, int drm_fd);
+void dijun_vdi_wb_release_session(struct dijun_wb_engine *wb, struct dijun_vdi *fb_owner);
+void dijun_vdi_wb_fini(struct dijun_wb_engine *wb, int drm_fd);
+int dijun_vdi_wb_is_format_supported(uint32_t drm_fmt, uint64_t modifier);
+int dijun_vdi_wb_commit_offline(struct dijun_wb_engine *wb,
+	struct dijun_vdi *fb_owner,
+	const struct dijun_vdi_layer_commit *layers, uint32_t count,
+	uint16_t busy_rch_mask,
+	const struct dijun_vdi_client_buffer *out_buf, uint64_t out_modifier,
+	int32_t *out_fence);
+int dijun_vdi_wb0_arm_clone(struct dijun_vdi *dp, const struct dijun_wb_engine *wb,
+	const struct dijun_vdi_client_buffer *wb_buf, uint64_t wb_modifier,
+	int32_t *out_wb_fence);
+
+/* DP EDID CEA-861 Audio State notification (for MI2S0 audio routing) */
+int dijun_vdi_sync_dp_edid_audio(struct dijun_vdi *dp);
+void dijun_vdi_clear_dp_edid_audio(void);
+
+/* 硬件 VBlank 助手 */
+int dijun_vdi_vblank_supported(struct dijun_vdi *v);
+int dijun_vdi_queue_vblank_fd(int fd, uint32_t crtc_id, uint64_t user_data, uint64_t *out_seq);
+int dijun_vdi_queue_vblank(struct dijun_vdi *v, uint64_t user_data, uint64_t *out_seq);
+int dijun_vdi_read_vblank_events_fd(int fd,
+	struct dijun_vdi_vblank_event *out, int max_events);
+int dijun_vdi_read_vblank_events(struct dijun_vdi *v,
+	struct dijun_vdi_vblank_event *out, int max_events);
+int dijun_vdi_register_hw_vsync_fd(int fd, uint32_t crtc_id, uint32_t *out_event_type);
+int dijun_vdi_unregister_hw_vsync_fd(int fd, uint32_t crtc_id, uint32_t event_type);
+
+#define DIJUN_AOD_CONF_PATH "/data/vendor/dijun/aod.conf"
+#define DIJUN_SMART_AOD_CONF_PATH "/data/vendor/dijun/smart_aod.conf"
+#define DIJUN_AOD_GESTURE_CONF_PATH "/data/vendor/dijun/aod_gesture.conf"
+#define DIJUN_AOD_CONTROL_PATH "/data/local/tmp/dijun_aod.enable"
+#define DIJUN_MI_DISP_DOZE_BL_PATH "/sys/class/mi_display/disp-DSI-0/doze_brightness"
+#define DIJUN_DOZE_BL_NORMAL 0u
+#define DIJUN_DOZE_BL_HBM 1u
+#define DIJUN_DOZE_BL_LBM 2u
+#define DIJUN_AOD_MAX_PERCENT 2u
+#define DIJUN_AOD_MAX_HW_BL 327u
+#define DIJUN_AOD_MAX_HDI_BL 1310u
+#define DIJUN_AOD_SHIFT_INTERVAL_MS 30000u
+#define DIJUN_AOD_SHIFT_MAX_X 12
+#define DIJUN_AOD_SHIFT_MAX_Y 16
+#define DIJUN_AOD_ALS_HBM_ENTER_LUX 1000u
+#define DIJUN_AOD_ALS_LBM_RETURN_LUX 500u
+#define DIJUN_AOD_DEFAULT_SETTLE_US 34000u
+#define DIJUN_AOD_SMART_DEFAULT_DWELL_MS 5000u
+#define DIJUN_AOD_MIN_DWELL_MS 2000u
+#define DIJUN_AOD_MAX_DWELL_MS 180000u
+
+#define DIJUN_DISP_PROP_HARD_CURSOR 2u
+#define DIJUN_DISP_PROP_RS_GENERIC 5u
+#define DIJUN_DISP_PROP_AOD_CAP 0x1001u
+#define DIJUN_DISP_PROP_AOD_STATE 0x1002u
+#define DIJUN_DISP_PROP_LTPO_PHASEB_STATE 0x1003u
+#define DIJUN_DISP_PROP_LTPO_PHASEB_CAP 0x1004u
+#define DIJUN_DISP_PROP_LTPO_CADENCE_STATE 0x1005u
+
+/* Wave 4.7 LTPO Phase B async DDIC self-refresh & Post-W48 content cadence lock API */
+void dijun_vdi_ltpo_read_conf(struct dijun_vdi_ltpo_conf *out);
+void dijun_vdi_ltpo_touch_boost(struct dijun_vdi *v, uint64_t now_ns);
+void dijun_vdi_ltpo_observe_video_frame(struct dijun_vdi *v, uint64_t now_ns);
+uint32_t dijun_vdi_ltpo_recommend_hz(struct dijun_vdi *v, uint64_t now_ns);
+uint64_t dijun_vdi_ltpo_pack_cadence_state(const struct dijun_vdi *v);
+void dijun_vdi_phaseb_sample_env(struct dijun_vdi_phaseb_env *env);
+void dijun_vdi_phaseb_note_activity(struct dijun_vdi *v);
+int dijun_vdi_phaseb_prepare_job(struct dijun_vdi *v,
+	const struct dijun_vdi_phaseb_env *env,
+	int dp_active, int wb_active,
+	struct dijun_vdi_phaseb_job *job);
+void dijun_vdi_phaseb_execute_job(struct dijun_vdi_phaseb_job *job);
+int dijun_vdi_phaseb_complete_job(struct dijun_vdi *v,
+	const struct dijun_vdi_phaseb_job *job,
+	int gen_current);
+int dijun_vdi_phaseb_restore_normal(struct dijun_vdi *v,
+	int allow_sync_fallback, const char *reason);
+const char *dijun_vdi_phaseb_fuse_reason_name(uint32_t reason);
+uint64_t dijun_vdi_phaseb_pack_cap(const struct dijun_vdi *v);
+uint64_t dijun_vdi_phaseb_pack_state(const struct dijun_vdi *v);
+
+uint64_t dijun_vdi_get_vblank_period_ns(const struct dijun_vdi *v);
+uint64_t dijun_vdi_get_mode_period_ns(const struct dijun_vdi *v, uint32_t mode_id);
+uint32_t dijun_vdi_pick_doze_mode_id(const struct dijun_vdi *v);
+int dijun_vdi_flush_pending_mode(struct dijun_vdi *v);
+int dijun_vdi_transform_supported(const struct dijun_vdi *v, int plane_index,
+	uint32_t drm_rotation, uint64_t modifier, int is_yuv,
+	int32_t src_w, int32_t src_h, int32_t dst_w, int32_t dst_h);
+int dijun_vdi_rch_transform_supported(const struct dijun_vdi *v, int plane_index,
+	int32_t rch_id, uint32_t drm_rotation, uint64_t modifier, int is_yuv,
+	int32_t src_w, int32_t src_h, int32_t dst_w, int32_t dst_h);
+int dijun_vdi_ensure_solid_color_fb(struct dijun_vdi *v, uint32_t slot_idx,
+	uint32_t argb8888, uint32_t *out_fb_id);
+
+void dijun_vdi_aod_set_enabled(struct dijun_vdi *v, int enabled);
+int dijun_vdi_aod_is_enabled(struct dijun_vdi *v);
+uint32_t dijun_vdi_aod_clamp_backlight_level(const struct dijun_vdi *v, uint32_t level);
+uint32_t dijun_vdi_aod_clamp_hw_backlight(const struct dijun_vdi *v, uint32_t hw, uint32_t hw_max);
+int dijun_vdi_backlight_set_for_vdi(struct dijun_vdi *v, uint32_t level);
+int dijun_vdi_aod_tick_and_guard(struct dijun_vdi *v);
+int dijun_vdi_enter_hw_aod_gram(struct dijun_vdi *v);
+int dijun_vdi_aod_apply_ipc(struct dijun_vdi *v, const struct dijun_aod_ipc_msg *msg);
+
+/* 色域、PostPQ 3x4 色彩矩阵与 Peak HDR 元数据 */
+int dijun_vdi_get_hdr_caps(struct dijun_vdi *v, struct dijun_vdi_hdr_caps *out);
+int dijun_vdi_set_color_gamut(struct dijun_vdi *v, int32_t gamut);
+int dijun_vdi_set_color_transform(struct dijun_vdi *v, const float *matrix, uint32_t count);
+int dijun_vdi_set_postpq_matrix(struct dijun_vdi *v,
+	const struct dijun_dpu_post_matrix_3x4_cfg *cfg, int enable);
+int dijun_vdi_set_hdr_metadata(struct dijun_vdi *v, const struct dijun_vdi_hdr_meta_input *in);
+void dijun_vdi_clear_hdr_metadata(struct dijun_vdi *v);
+
+const char *dijun_vdi_stage_name(int stage);
+int dijun_vdi_backlight_get(uint32_t *level);
+int dijun_vdi_backlight_set(uint32_t level);
+uint32_t dijun_vdi_backlight_map_to_hw(uint32_t level, uint32_t hw_max);
+uint32_t dijun_vdi_backlight_map_from_hw(uint32_t hw, uint32_t hw_max);
+
+#ifdef __cplusplus
+}
+#endif
+
+#endif /* DIJUN_DRM_H */

@@ -1,0 +1,117 @@
+;; ============================================================================
+;; Wave 4.9B Track 5 (w49b-t5-wifi320-loc-ril) Surgical SELinux CIL Delta
+;; Target consumer: w49b-t6 single-point policy.31 / developer_policy convergence
+;; Baseline: vendor_common.v21_r3.cil (+ w49-t2/t3/t4 CIL deltas)
+;;
+;; Closes:
+;;   1. BUG-ENF-02 (P0): dijun_gnss_bridge OHOS musl PIE runtime + Dual-Stack
+;;      AF_UNSPEC TCP/UDP (:443 TLS via libcurl_shared_http3.z.so) + netsysnative
+;;      dnsproxyd socket + /system/etc/security/certificates CA bundle + EPO.DAT
+;;      atomic write in /data/vendor/gnss & /data/dijun-sidecar/data_vendor/gnss.
+;;   2. BUG-ENF-04 (P1): dijun_ril_bridge & dijun_sidecar_ril full parity on
+;;      proc_net_if_inet6, proc_net_40, sysfs_net_40, data_vendor_40 (cell_info.txt
+;;      atomic write/rename), plus lightweight clatd 464XLAT (v4-wwan* /dev/net/tun,
+;;      tun_socket, packet_socket, rawip_socket, netlink_route_socket).
+;;   3. BUG-ENF-06 (P2) + BUG-WIFI-03: persistent ap0 NL80211_CMD_NEW_INTERFACE
+;;      creation (dijun_selinux_probe / wifi_hal_service_40), netsysnative_40
+;;      464XLAT & proxy_ndp, coldboot sqlite3 RDB seeding, and
+;;      dijun_xring_perf_daemon sysfs_net_40 read-only 3s throughput guard.
+;;
+;; Hard Invariants Verified via secilc35 + libsepol:
+;;   - Zero new domains / zero new type declarations (new_domains == 0)
+;;   - Normal policy.31 neverallow count: 379 -> 379 (+0)
+;;   - Developer policy neverallow count: 653 -> 653 (+0)
+;;   - Consumer policy.31 `sh` boundary 100% untouched
+;; ============================================================================
+
+;; --- 1. BUG-ENF-02: dijun_gnss_bridge Zero-Container Dual-Stack TLS :443 & QEPO ---
+(allow dijun_gnss_bridge dev_parameters_file_40 (file (getattr map open read)))
+(allow dijun_gnss_bridge system_etc_musl_file_40 (file (getattr map open read)))
+(allow dijun_gnss_bridge system_lib_file_40 (dir (getattr open read search)))
+(allow dijun_gnss_bridge system_lib_file_40 (file (execute getattr map open read)))
+(allow dijun_gnss_bridge system_lib_file_40 (lnk_file (getattr read)))
+(allow dijun_gnss_bridge system_etc_file_40 (dir (getattr open read search)))
+(allow dijun_gnss_bridge system_etc_file_40 (file (getattr map open read)))
+(allow dijun_gnss_bridge system_etc_file_40 (lnk_file (getattr read)))
+(allow dijun_gnss_bridge system_etc_openssl_file_40 (file (getattr map open read)))
+(allow dijun_gnss_bridge self (tcp_socket (bind connect create getattr getopt read setopt shutdown write)))
+(allow dijun_gnss_bridge self (udp_socket (bind connect create getattr getopt ioctl read setopt write)))
+(allow dijun_gnss_bridge port_40 (tcp_socket (name_connect)))
+(allow dijun_gnss_bridge node_40 (tcp_socket (node_bind)))
+(allow dijun_gnss_bridge node_40 (udp_socket (node_bind)))
+(allow dijun_gnss_bridge dev_unix_socket_40 (dir (getattr open read search)))
+(allow dijun_gnss_bridge dnsproxy_service_40 (sock_file (getattr open write)))
+(allow dijun_gnss_bridge netsysnative_40 (unix_stream_socket (connectto getattr getopt read setopt write)))
+(allow dijun_gnss_bridge self (netlink_generic_socket (bind create getattr getopt read setopt write)))
+(allow dijun_gnss_bridge sysfs_net_40 (dir (getattr open read search)))
+(allow dijun_gnss_bridge sysfs_net_40 (file (getattr open read)))
+(allow dijun_gnss_bridge sysfs_net_40 (lnk_file (getattr read)))
+(allow dijun_gnss_bridge data_vendor_40 (dir (add_name create getattr open read remove_name search setattr write)))
+(allow dijun_gnss_bridge data_vendor_40 (file (append create getattr lock map open read rename setattr unlink write)))
+(allow dijun_gnss_bridge dijun_sidecar_data_file (dir (add_name create getattr open read remove_name search setattr write)))
+(allow dijun_gnss_bridge dijun_sidecar_data_file (file (append create getattr lock map open read rename setattr unlink write)))
+
+;; --- 2. BUG-ENF-04: dijun_ril_bridge + dijun_sidecar_ril Parity & clatd 464XLAT ---
+(allow dijun_ril_bridge proc_net_if_inet6 (file (getattr open read)))
+(allow dijun_ril_bridge proc_net_40 (dir (getattr open read search)))
+(allow dijun_ril_bridge proc_net_40 (file (getattr open read write)))
+(allow dijun_ril_bridge sysfs_net_40 (dir (getattr open read search)))
+(allow dijun_ril_bridge sysfs_net_40 (file (getattr open read)))
+(allow dijun_ril_bridge sysfs_net_40 (lnk_file (getattr read)))
+(allow dijun_ril_bridge data_vendor_40 (dir (add_name create getattr open read remove_name search setattr write)))
+(allow dijun_ril_bridge data_vendor_40 (file (append create getattr lock map open read rename setattr unlink write)))
+(allow dijun_ril_bridge dijun_sidecar_data_file (dir (add_name create getattr open read remove_name search setattr write)))
+(allow dijun_ril_bridge dijun_sidecar_data_file (file (append create getattr lock map open read rename setattr unlink write)))
+(allow dijun_ril_bridge vendor_bin_file_40 (file (execute execute_no_trans getattr map open read)))
+(allow dijun_ril_bridge vendor_file_40 (file (execute execute_no_trans getattr map open read)))
+(allow dijun_ril_bridge dev_tun_file_40 (chr_file (getattr ioctl open read write)))
+(allow dijun_ril_bridge self (tun_socket (attach_queue create getattr getopt ioctl read setopt shutdown write)))
+(allow dijun_ril_bridge self (packet_socket (bind create getattr getopt ioctl read setopt write)))
+(allow dijun_ril_bridge self (rawip_socket (bind create getattr getopt ioctl read setopt write)))
+(allow dijun_ril_bridge self (netlink_route_socket (bind create getattr getopt nlmsg_read nlmsg_write read setopt write)))
+(allow dijun_ril_bridge self (udp_socket (bind connect create getattr getopt ioctl read setopt write)))
+(allow dijun_ril_bridge node_40 (udp_socket (node_bind)))
+
+(allow dijun_sidecar_ril proc_net_if_inet6 (file (getattr open read)))
+(allow dijun_sidecar_ril proc_net_40 (dir (getattr open read search)))
+(allow dijun_sidecar_ril proc_net_40 (file (getattr open read write)))
+(allow dijun_sidecar_ril sysfs_net_40 (dir (getattr open read search)))
+(allow dijun_sidecar_ril sysfs_net_40 (file (getattr open read)))
+(allow dijun_sidecar_ril sysfs_net_40 (lnk_file (getattr read)))
+(allow dijun_sidecar_ril data_vendor_40 (dir (add_name create getattr open read remove_name search setattr write)))
+(allow dijun_sidecar_ril data_vendor_40 (file (append create getattr lock map open read rename setattr unlink write)))
+(allow dijun_sidecar_ril dijun_sidecar_data_file (dir (add_name create getattr open read remove_name search setattr write)))
+(allow dijun_sidecar_ril dijun_sidecar_data_file (file (append create getattr lock map open read rename setattr unlink write)))
+(allow dijun_sidecar_ril vendor_bin_file_40 (file (execute execute_no_trans getattr map open read)))
+(allow dijun_sidecar_ril vendor_file_40 (file (execute execute_no_trans getattr map open read)))
+(allow dijun_sidecar_ril dev_tun_file_40 (chr_file (getattr ioctl open read write)))
+(allow dijun_sidecar_ril self (tun_socket (attach_queue create getattr getopt ioctl read setopt shutdown write)))
+(allow dijun_sidecar_ril self (packet_socket (bind create getattr getopt ioctl read setopt write)))
+(allow dijun_sidecar_ril self (rawip_socket (bind create getattr getopt ioctl read setopt write)))
+(allow dijun_sidecar_ril self (netlink_route_socket (bind create getattr getopt nlmsg_read nlmsg_write read setopt write)))
+(allow dijun_sidecar_ril self (udp_socket (bind connect create getattr getopt ioctl read setopt write)))
+(allow dijun_sidecar_ril node_40 (udp_socket (node_bind)))
+
+;; --- 3. BUG-ENF-06 + BUG-WIFI-03: ap0 nl80211, 464XLAT netsys & perf_daemon TP Guard ---
+(allow dijun_selinux_probe self (netlink_generic_socket (bind create getattr getopt read setopt write)))
+(allow dijun_selinux_probe self (netlink_route_socket (bind create getattr getopt nlmsg_read nlmsg_write read setopt write)))
+(allow dijun_selinux_probe self (udp_socket (create getattr ioctl)))
+(allow dijun_selinux_probe sysfs_net_40 (dir (getattr open read search)))
+(allow dijun_selinux_probe sysfs_net_40 (file (getattr open read)))
+(allow dijun_selinux_probe sysfs_net_40 (lnk_file (getattr read)))
+(allow dijun_selinux_probe proc_net_40 (dir (getattr open read search)))
+(allow dijun_selinux_probe proc_net_40 (file (getattr open read write)))
+
+(allow wifi_hal_service_40 self (netlink_generic_socket (bind create getattr getopt read setopt write)))
+(allow wifi_hal_service_40 sysfs_net_40 (dir (getattr open read search)))
+(allow wifi_hal_service_40 sysfs_net_40 (file (getattr open read)))
+(allow wifi_hal_service_40 sysfs_net_40 (lnk_file (getattr read)))
+
+(allow netsysnative_40 proc_net_40 (dir (getattr open read search)))
+(allow netsysnative_40 proc_net_40 (file (getattr open read write)))
+(allow netsysnative_40 dev_tun_file_40 (chr_file (getattr ioctl open read write)))
+(allow netsysnative_40 self (tun_socket (attach_queue create getattr getopt ioctl read relabelfrom relabelto setopt shutdown write)))
+
+(allow dijun_xring_perf_daemon sysfs_net_40 (dir (getattr open read search)))
+(allow dijun_xring_perf_daemon sysfs_net_40 (file (getattr open read)))
+(allow dijun_xring_perf_daemon sysfs_net_40 (lnk_file (getattr read)))

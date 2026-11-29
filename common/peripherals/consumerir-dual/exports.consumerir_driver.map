@@ -1,0 +1,8 @@
+{
+  global:
+    driverDesc;
+    consumerir_open;
+    __cfi_check;
+  local:
+    *;
+};

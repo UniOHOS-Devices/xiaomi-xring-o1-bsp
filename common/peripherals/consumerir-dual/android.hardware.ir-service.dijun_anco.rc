@@ -1,0 +1,7 @@
+service vendor.ir-dijun-anco /vendor/bin/hw/android.hardware.ir-service.dijun_anco
+    interface aidl android.hardware.ir.IConsumerIr/default
+    class hal
+    user system
+    group system
+    oneshot
+    disabled

@@ -1,0 +1,21 @@
+# Post-Wave 4.8 Goodix 3D Ultrasonic Fingerprint Dual-Mode Configuration
+# Target path on device: /data/vendor/dijun/fp_mode.conf
+# Managed by DijunControl.hap / dijun_sovereign_daemon (read-only by fp sidecar & fod bridge)
+
+# blind_unlock=1 (default, SOC >= low_bat_cutoff_pct): screen-off BRI=0 direct ultrasonic blind unlock
+# blind_unlock=0 (power-save, or auto-entered when SOC < low_bat_cutoff_pct): screen-on unlock only
+blind_unlock=1
+low_bat_cutoff_pct=15
+
+# Safe CS40L26A Bank-0 RAM micro-vibration duration in ms (FF_PERIODIC/FF_CUSTOM only, never FF_RUMBLE)
+haptic_ms=12
+
+# Calibrated Goodix 3D ultrasonic physical bullseye on 1440x3200 panel: center (720, 2502), r=92px
+# Stock DTS synaptics,fod=[607..833, 2389..2615], ODM us.target=[616..824, 2388..2616]
+# Ultrasonic acoustic transducer requires ZERO OLED local HBM illumination spot (oled_hbm_spot=0)
+sensor_center_x_px=720
+sensor_center_y_px=2502
+sensor_center_x_permil=500
+sensor_center_y_permil=782
+sensor_radius_px=92
+oled_hbm_spot=0

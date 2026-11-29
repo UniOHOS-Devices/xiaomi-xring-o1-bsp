@@ -1,0 +1,67 @@
+/*
+ * dijun DRM composer VDI 导出面（HW-W38-DPU-PLANES-DP）：
+ * 导出 donor loader 在 LoadVdiAdapter 里判空的全部 38 个必需入口，
+ * 外加本轮闭环的多平面 / DP-1 外接屏 / 10-bit 广色域与 Peak HDR 入口（共 55 个符号）。
+ */
+{
+	global:
+		/* 38 required */
+		RegHotPlugCallback;
+		GetDisplayCapability;
+		GetDisplaySupportedModes;
+		GetDisplayMode;
+		SetDisplayMode;
+		GetDisplayPowerStatus;
+		SetDisplayPowerStatus;
+		GetDisplayBacklight;
+		SetDisplayBacklight;
+		GetDisplayProperty;
+		GetDisplayCompChange;
+		SetDisplayClientCrop;
+		SetDisplayClientBuffer;
+		SetDisplayClientDamage;
+		SetDisplayVsyncEnabled;
+		RegDisplayVBlankCallback;
+		GetDisplayReleaseFence;
+		CreateVirtualDisplay;
+		DestroyVirtualDisplay;
+		SetVirtualDisplayBuffer;
+		SetDisplayProperty;
+		Commit;
+		CreateLayer;
+		DestroyLayer;
+		PrepareDisplayLayers;
+		SetLayerAlpha;
+		SetLayerRegion;
+		SetLayerCrop;
+		SetLayerZorder;
+		SetLayerPreMulti;
+		SetLayerTransformMode;
+		SetLayerDirtyRegion;
+		SetLayerVisibleRegion;
+		SetLayerBuffer;
+		SetLayerCompositionType;
+		SetLayerBlendType;
+		SetLayerMaskInfo;
+		SetLayerColor;
+		/* 16 implemented optional in donor 73-symbol table + SetHdrMetaData */
+		GetDisplayVBlankPeriod;
+		GetDisplaySupportedModesExt;
+		SetDisplayModeAsync;
+		GetDisplaySupportedColorGamuts;
+		SetDisplayColorGamut;
+		GetHDRCapabilityInfos;
+		SetHdrMetaData;
+		SetLayerPerFrameParameter;
+		SetDisplayPerFrameParameter;
+		GetSupportedLayerPerFrameParameterKey;
+		GetDisplayConnectionType;
+		GetDisplayIdentificationData;
+		GetDisplayClientTargetProperty;
+		GetSupportLayerType;
+		ClearDisplayClientBuffer;
+		ClearLayerBuffer;
+		GetPanelPowerStatus;
+	local:
+		*;
+};

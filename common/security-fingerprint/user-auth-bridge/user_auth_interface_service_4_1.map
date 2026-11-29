@@ -1,0 +1,7 @@
+{
+global:
+    UserAuthInterfaceImplGetInstance;
+    __cfi_check;
+local:
+    *;
+};

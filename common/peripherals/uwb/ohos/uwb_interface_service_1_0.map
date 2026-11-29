@@ -1,0 +1,9 @@
+{
+    global:
+        UwbInterfaceImplGetInstance;
+        UwbInterfaceImplRelease;
+        _ZTVN4OHOS3HDI3Uwb4V1_019UwbInterfaceServiceE;
+        __cfi_check;
+    local:
+        *;
+};

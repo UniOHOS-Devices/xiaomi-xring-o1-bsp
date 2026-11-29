@@ -1,0 +1,451 @@
+/* ============================================================================
+ * dijun_vpu_hw_core.h - Decoupled XRING O1 VC8000D/VC8000E Hardware Core API
+ *
+ * Task: W44-VPU-V2-IMPL (100% pure offline NO_LOCK)
+ *
+ * Implements Layer A of SPEC-VPU-V2-FULL-THROTTLE:
+ *   - Pure hardware state machines & register structures
+ *   - ZERO socket / sendmsg / recvmsg / IPC symbols
+ *   - 5-lock strict partial order (st->mu -> sess->op_mu -> {vdec_lifecycle_mu
+ *     | venc_lifecycle_mu | sess->buf_mu}), zero global hw_mu!
+ *   - Per-thread DmabufInit(1) + per-session memmap_fd + 34-slot zero-copy pool
+ * ============================================================================ */
+
+#ifndef DIJUN_VPU_HW_CORE_H
+#define DIJUN_VPU_HW_CORE_H
+
+#include "dijun_vpu_codec_sw.h"
+
+#include <pthread.h>
+
+#ifdef __cplusplus
+extern "C" {
+#endif
+
+#define DIJUN_VPU_HW_MAX_DPB_BUFS     24u
+#define DIJUN_VPU_HW_RING_CAP         64u
+#define DIJUN_VPU_ENC_IOVA_CACHE_CAP  16u
+#define DIJUN_VPU_MAX_CUVA_BYTES      128u
+
+enum dijun_vpu_enc_engine {
+    DIJUN_ENC_ENGINE_SW_CAVLC   = 0,
+    DIJUN_ENC_ENGINE_HW_VC8000E = 1,
+};
+
+enum dijun_vpu_dec_engine {
+    DIJUN_DEC_ENGINE_NONE       = 0,
+    DIJUN_DEC_ENGINE_HW_VC8000D = 1,
+};
+
+enum dijun_ext_buf_state {
+    EXT_BUF_FREE            = 0,
+    EXT_BUF_REGISTERED      = 1, /* dup fd + MEMMAP_IOVA done; awaiting VCDecAddBuffer */
+    EXT_BUF_IN_DECODER      = 2, /* Submitted to InputQueue; HW may DMA write; NO unmap/close */
+    EXT_BUF_OWNED_BY_CLIENT = 3, /* Emitted by VCDecNextPicture; awaiting RETURN_OUT_BUF */
+    EXT_BUF_RETIRING        = 4, /* Old generation awaiting client return + InputQueueReset */
+};
+
+struct dijun_ext_out_slot {
+    enum dijun_ext_buf_state state;
+    uint32_t pool_gen;
+    uint32_t buf_id;
+    uint32_t refcnt;
+    int      local_fd;
+    int      consumed_called;
+    uint64_t iova;
+    uint32_t size;
+    uint32_t stride_bytes;
+    uint32_t chroma_stride;
+    uint32_t slice_height;
+    uint32_t color_format;
+    uint32_t flags;
+    struct dijun_dwl_linear_mem dwl_desc; /* virtual_address=NULL, bus_address=iova */
+    uint8_t  saved_dec_pic[DIJUN_VCDEC_PIC_PPU_SIZE];
+};
+
+struct dijun_vpu_pts_entry {
+    uint32_t pic_id;
+    int      valid;
+    int64_t  pts;
+};
+
+struct dijun_vpu_rpu_entry {
+    uint32_t pic_id;
+    int      valid;
+    int64_t  pts;
+    uint32_t len;
+    uint8_t  data[DIJUN_VPU_MAX_RPU_BYTES];
+};
+
+struct dijun_vpu_bs_scan_info {
+    int      has_param;
+    int      has_vcl;
+    int      has_idr;
+    uint32_t vcl_count;
+    uint32_t parsed_w;
+    uint32_t parsed_h;
+    uint32_t bit_depth;
+    uint8_t  vui_present;
+    uint8_t  color_primaries;
+    uint8_t  transfer_char;
+    uint8_t  matrix_coeffs;
+    uint8_t  full_range;
+    uint8_t  hdr_type; /* 0=none, 1=HDR10(MDCV/CLL), 2=HDR_VIVID(CUVA T.35) */
+    uint32_t rpu_offset;
+    uint32_t rpu_len;
+    uint32_t cuva_len;
+    uint8_t  cuva_data[DIJUN_VPU_MAX_CUVA_BYTES];
+};
+
+struct dijun_enc_iova_cache_slot {
+    int      valid;
+    uint64_t dev_id;
+    uint64_t ino_id;
+    size_t   size;
+    int      flag;
+    int      dup_fd;
+    uint64_t iova;
+    uint64_t last_seq;
+};
+
+/* Pluggable OS4 VPU Userspace Driver Ops (dlopen/dlsym on device or Mock Silicon on Host) */
+struct dijun_vpu_hw_ops {
+    /* libvpucommon.so */
+    void    *(*dmabuf_init)(int sec_mode);
+    void     (*dmabuf_exit)(pthread_t tid, pid_t pid);
+    int      (*dmabuf_map_iova)(int fd, int flag, size_t size, uint64_t *out_iova, const char *name);
+    int      (*dmabuf_unmap_iova)(int fd, int flag);
+
+    /* libvpuenc.so + libvpusdk.so */
+    uint32_t    (*vcenc_get_client_type)(int codec_format);
+    uint32_t    (*enc_asic_get_hw_id)(uint32_t client_type, const void *ewl);
+    const void *(*enc_asic_get_cfg)(uint32_t client_type, const void *ewl);
+    uint32_t    (*vcenc_get_max_width)(const void *asic_cfg, uint32_t codec_format);
+    void       *(*ewl_init)(const void *param);
+    int32_t     (*ewl_release)(const void *inst);
+    int32_t     (*ewl_malloc_linear)(const void *inst, uint32_t size, uint32_t align, void *info);
+    void        (*ewl_free_linear)(const void *inst, void *info);
+    int32_t     (*init_gop_configs)(int gop_size, uint8_t *cml, void *gop_cfg,
+                                    uint8_t *gop_cfg_offset, int b_frame_qp_delta);
+    int32_t     (*vcenc_init)(const void *cfg, void **inst, const void *ewl);
+    int32_t     (*vcenc_release)(void *inst);
+    int32_t     (*vcenc_get_coding)(void *inst, void *cfg);
+    int32_t     (*vcenc_set_coding)(void *inst, const void *cfg);
+    int32_t     (*vcenc_get_rc)(void *inst, void *cfg);
+    int32_t     (*vcenc_set_rc)(void *inst, const void *cfg);
+    int32_t     (*vcenc_get_preproc)(void *inst, void *cfg);
+    int32_t     (*vcenc_set_preproc)(void *inst, const void *cfg);
+    int32_t     (*vcenc_strm_start)(void *inst, const void *in, void *out);
+    int32_t     (*vcenc_strm_encode)(void *inst, const void *in, void *out, void *cb1, void *cb2);
+    int32_t     (*vcenc_strm_end)(void *inst, void *in, void *out);
+
+    /* libvpudec.so */
+    int      (*vcdec_cores)(void);
+    void    *(*dwl_init)(const void *param);
+    int32_t  (*dwl_release)(const void *inst);
+    uint32_t (*dwl_read_hw_build_id)(const void *inst, uint32_t core_id);
+    int32_t  (*dwl_get_hw_features)(const void *inst, uint32_t client_type, const void **out_feat);
+    int32_t  (*dwl_malloc_linear)(const void *inst, uint32_t size, struct dijun_dwl_linear_mem *info);
+    void     (*dwl_free_linear)(const void *inst, struct dijun_dwl_linear_mem *info);
+    int32_t  (*vcdec_init)(void **inst, const void *cfg);
+    void     (*vcdec_release)(void *inst);
+    int32_t  (*vcdec_decode)(void *inst, void *out, const void *in);
+    int32_t  (*vcdec_get_info)(void *inst, void *info);
+    int32_t  (*vcdec_set_info)(void *inst, const void *cfg);
+    int32_t  (*vcdec_set_out_buf_info)(void *inst, struct dijun_dwl_linear_mem *buf, const void *fmt_info);
+    int32_t  (*vcdec_get_buf_info)(void *inst, void *buf_info);
+    int32_t  (*vcdec_add_buffer)(void *inst, struct dijun_dwl_linear_mem *buf);
+    int32_t  (*vcdec_next_picture)(void *inst, void *pic, uint32_t end_of_stream);
+    int32_t  (*vcdec_pic_consumed)(void *inst, void *pic);
+    int32_t  (*vcdec_abort)(void *inst);
+    int32_t  (*vcdec_abort_after)(void *inst);
+    int32_t  (*vcdec_end_of_stream)(void *inst);
+};
+
+typedef void (*dijun_vpu_log_fn)(const char *msg);
+
+struct dijun_vpu_hw_ctx {
+    /* Level 3a & Level 3b fine-grained lifecycle locks (ZERO global hw_mu!) */
+    pthread_mutex_t vdec_lifecycle_mu;
+    pthread_mutex_t venc_lifecycle_mu;
+
+    struct dijun_vpu_sys_ops sys_ops;
+    struct dijun_vpu_hw_ops  hw_ops;
+    dijun_vpu_log_fn         log_fn;
+
+    int      in_process_preflight; /* 1 = run smoke directly (Host ASan/TSan), 0 = fork child */
+    int      os4_loaded;
+    int      fuses_probed;
+    int      hw_vdec_usable;
+    int      hw_venc_usable;
+
+    struct dijun_vpu_probe_resp_v2 cached_caps;
+
+    uint64_t zerocopy_enc_frames;
+    uint64_t zerocopy_dec_frames;
+    uint64_t repack_dec_frames;
+    uint64_t sw_fallback_frames;
+
+    void    *dl_common;
+    void    *dl_dec;
+    void    *dl_enc;
+    void    *dl_sdk;
+};
+
+struct dijun_vpu_hw_session {
+    struct dijun_vpu_hw_ctx *ctx;
+
+    /* Level 2 per-session frame lock & Level 3c leaf buffer/IOVA lock */
+    pthread_mutex_t op_mu;
+    pthread_mutex_t buf_mu;
+
+    uint32_t session_id;
+    uint32_t codec_type;
+    uint32_t is_encoder;
+    uint32_t width;
+    uint32_t height;
+    uint32_t stride_bytes;
+    uint32_t stride_pixels;
+    uint32_t slice_height;
+    uint32_t color_format;
+    uint32_t bit_depth;
+    uint32_t fps;
+    uint32_t bitrate;
+    uint32_t gop;
+    uint32_t create_flags;
+    uint32_t frame_index;
+    pthread_t bound_tid;
+    int       bound_tid_set;
+
+    /* Per-session isolated /dev/xring_vpu_memmap fd (serialized under buf_mu) */
+    int      memmap_fd;
+
+    int      enc_engine;
+    int      dec_engine;
+
+    struct dijun_h264_sw_ctx    sw_h264;
+    struct dijun_vpu_sw_dec_ctx sw_dec;
+
+    uint8_t  hdr_cache[8192];
+    size_t   hdr_cache_len;
+    int      hdr_sent_to_hw;
+
+    /* VC8000E hardware encoder state */
+    void    *hw_ewl_inst;
+    int      hw_ewl_owned;
+    void    *hw_vc_inst;
+    int      hw_strm_started;
+    uint32_t hw_preproc_fmt;
+    uint32_t hw_preproc_orig_w;
+    uint32_t hw_preproc_orig_h;
+    int      hw_vbr_enabled;
+    uint32_t hw_hdr_mode;
+    uint8_t  hw_vui_present;
+    uint8_t  hw_vui_primaries;
+    uint8_t  hw_vui_transfer;
+    uint8_t  hw_vui_matrix;
+    uint8_t  hw_vui_full_range;
+    uint8_t  hw_hdr_vivid;
+    uint8_t  hw_stream_hdr[512];
+    uint32_t hw_stream_hdr_len;
+    uint8_t *hw_gop_pic_cfg;                  /* 4608 B (0x1200) */
+    uint8_t *hw_gop_special_cfg;              /* 1792 B (0x0700) */
+    uint8_t *hw_gop_cfg_offset;               /* 64 B */
+    uint8_t  hw_gop_cfg_blob[DIJUN_VCENC_GOP_BLOB_BYTES]; /* Embedded into VCEncIn + 0x98 */
+    struct dijun_ewl_linear_mem hw_bs_mem;
+    struct dijun_ewl_linear_mem hw_yuv_mem;
+    uint64_t enc_iova_seq;
+    struct dijun_enc_iova_cache_slot enc_iova_cache[DIJUN_VPU_ENC_IOVA_CACHE_CAP];
+
+    /* VC8000D hardware decoder state */
+    void    *hw_dwl_inst;
+    void    *hw_dec_inst;
+    uint8_t *hw_dec_cfg;
+    uint32_t hw_dec_client_type;
+    uint32_t hw_dec_vc_codec;
+    uint32_t hw_dec_pic_id;
+    uint32_t hw_dec_seq_w;
+    uint32_t hw_dec_seq_h;
+    uint32_t hw_dec_min_bufs;
+    int      hw_dec_info_set;
+    int      hw_dec_hdrs_ready;
+    int      hw_dec_eos_sent;
+    uint32_t hw_dec_in_flight;
+    int      has_eos_peek_pic;
+    uint8_t  eos_peek_pic[DIJUN_VCDEC_PIC_PPU_SIZE];
+    uint8_t  dec_vui_present;
+    uint8_t  dec_vui_primaries;
+    uint8_t  dec_vui_transfer;
+    uint8_t  dec_vui_matrix;
+    uint8_t  dec_vui_full_range;
+    uint8_t  dec_hdr_type;
+    uint32_t last_cuva_len;
+    uint8_t  last_cuva_data[DIJUN_VPU_MAX_CUVA_BYTES];
+    struct dijun_dwl_linear_mem hw_dec_strm_mem;
+
+    /* Internal DWL DPB fallback pool (when client does not use external zero-copy pool) */
+    struct dijun_dwl_linear_mem hw_dec_dpb[DIJUN_VPU_HW_MAX_DPB_BUFS];
+    uint32_t hw_dec_dpb_cnt;
+    size_t   hw_dec_dpb_buf_sz;
+
+    /* External OH_NativeBuffer DMA-BUF Zero-Copy Pool (34 slots) */
+    int      ext_pool_mode;
+    uint32_t active_pool_gen;
+    uint32_t retiring_pool_gen;
+    int      ext_iq_reset_done;
+    int      pending_res_reconfig;
+    uint32_t ext_stride_bytes;
+    uint32_t ext_chroma_stride;
+    uint32_t ext_slice_height;
+    uint32_t ext_color_format;
+    int      ext_afbc_active;
+    int      ext_fallback_attempted;  /* W48-P2: at most 1 automatic ext_pool->internal fallback per session */
+    int      ext_fallback_active;     /* W48-P2: session switched to internal DWL DPB + crop repack into pool slots */
+    int32_t  ext_fallback_reason;     /* W48-P2: diagnostic reason code for fallback */
+    struct dijun_ext_out_slot ext_out_pool[DIJUN_VPU_MAX_EXT_OUT_BUFS];
+
+    /* Pending packet stashed across 4-step RESOLUTION_CHANGED reconfig */
+    uint8_t *res_chg_pkt;
+    size_t   res_chg_pkt_len;
+    int64_t  res_chg_pkt_pts;
+    int      res_chg_pkt_eos;
+
+    /* Lock-free display-order PTS & SpatialDap Vision NAL_UNSPEC62 RPU rings */
+    struct dijun_vpu_pts_entry pts_ring[DIJUN_VPU_HW_RING_CAP];
+    uint32_t pts_ring_next;
+    struct dijun_vpu_rpu_entry rpu_ring[DIJUN_VPU_HW_RING_CAP];
+    uint32_t rpu_ring_next;
+
+    uint8_t  last_out_rpu[DIJUN_VPU_MAX_RPU_BYTES];
+    uint32_t last_out_rpu_len;
+};
+
+/* ---- Public Layer A Exports (SPEC §1.2) ---- */
+
+int  dijun_vpu_hw_ctx_init(struct dijun_vpu_hw_ctx *ctx,
+                           const struct dijun_vpu_sys_ops *sys_ops,
+                           const struct dijun_vpu_hw_ops *hw_ops,
+                           dijun_vpu_log_fn log_fn,
+                           int in_process_preflight);
+void dijun_vpu_hw_ctx_destroy(struct dijun_vpu_hw_ctx *ctx);
+
+int  dijun_vpu_hw_thread_attach(struct dijun_vpu_hw_ctx *ctx);
+void dijun_vpu_hw_thread_detach(struct dijun_vpu_hw_ctx *ctx);
+
+int  dijun_vpu_hw_probe(struct dijun_vpu_hw_ctx *ctx,
+                        struct dijun_vpu_probe_resp_v2 *out);
+
+int  dijun_vpu_hw_session_create(struct dijun_vpu_hw_ctx *ctx,
+                                 const struct dijun_vpu_create_req_v2 *req,
+                                 struct dijun_vpu_hw_session **out_sess,
+                                 struct dijun_vpu_create_resp_v2 *resp);
+void dijun_vpu_hw_session_destroy(struct dijun_vpu_hw_ctx *ctx,
+                                  struct dijun_vpu_hw_session *sess);
+
+int  dijun_vpu_hw_reg_out_buf(struct dijun_vpu_hw_session *sess,
+                              const struct dijun_vpu_reg_buf_req *req,
+                              int dmabuf_fd);
+int  dijun_vpu_hw_return_out_buf(struct dijun_vpu_hw_session *sess,
+                                 uint32_t pool_gen, uint32_t buf_id);
+int  dijun_vpu_hw_unreg_out_pool(struct dijun_vpu_hw_session *sess,
+                                 uint32_t pool_gen);
+
+int  dijun_vpu_hw_process_frame(struct dijun_vpu_hw_session *sess,
+                                const struct dijun_vpu_process_req_v2 *req,
+                                int in_fd, int out_fd,
+                                struct dijun_vpu_process_resp_v2 *resp);
+int  dijun_vpu_hw_flush(struct dijun_vpu_hw_session *sess, uint32_t port_mask);
+int  dijun_vpu_hw_drain_eos(struct dijun_vpu_hw_session *sess,
+                            struct dijun_vpu_process_resp_v2 *resp);
+int  dijun_vpu_hw_drain_eos_fd(struct dijun_vpu_hw_session *sess,
+                               const struct dijun_vpu_process_req_v2 *req,
+                               int out_fd,
+                               struct dijun_vpu_process_resp_v2 *resp);
+
+uint32_t dijun_vpu_hw_copy_last_rpu(struct dijun_vpu_hw_session *sess,
+                                    uint8_t *dst, uint32_t cap);
+
+/* ---- Cross-TU Helpers inside libdijun_vpu_hw_core ---- */
+
+void dijun_vpu_hw_logf(struct dijun_vpu_hw_ctx *ctx, const char *fmt, ...);
+
+/* dijun_vpu_hw_mem.c */
+int  dijun_vpu_hw_mem_open_session(struct dijun_vpu_hw_session *sess);
+void dijun_vpu_hw_mem_close_session(struct dijun_vpu_hw_session *sess);
+int  dijun_vpu_hw_mem_map_iova(struct dijun_vpu_hw_session *sess, int dmabuf_fd,
+                               int flag, size_t size, uint64_t *out_iova);
+void dijun_vpu_hw_mem_unmap_iova(struct dijun_vpu_hw_session *sess, int dmabuf_fd,
+                                 int flag, uint64_t iova);
+int  dijun_vpu_hw_mem_map_enc_cached(struct dijun_vpu_hw_session *sess, int dmabuf_fd,
+                                     int flag, size_t size, uint64_t *out_iova);
+void dijun_vpu_hw_mem_flush_enc_cache(struct dijun_vpu_hw_session *sess);
+int  dijun_vpu_hw_mem_feed_registered_to_dec(struct dijun_vpu_hw_session *sess);
+struct dijun_ext_out_slot *dijun_vpu_hw_mem_claim_decoded_slot(struct dijun_vpu_hw_session *sess,
+                                                               uint64_t luma_ba);
+void dijun_vpu_hw_mem_mark_gen_retiring(struct dijun_vpu_hw_session *sess, uint32_t old_gen);
+uint32_t dijun_vpu_hw_mem_count_avail_dec_slots(struct dijun_vpu_hw_session *sess);
+int  dijun_vpu_hw_mem_validate_ext_pool_for_hdrs(struct dijun_vpu_hw_session *sess,
+                                                 uint64_t next_buf_size,
+                                                 uint32_t req_buf_num,
+                                                 uint32_t *out_valid_slots,
+                                                 uint32_t *out_min_slot_size);
+void dijun_vpu_hw_mem_detach_iova_for_fallback(struct dijun_vpu_hw_session *sess);
+int  dijun_vpu_hw_mem_acquire_fallback_slot(struct dijun_vpu_hw_session *sess,
+                                            int *out_dup_fd,
+                                            uint32_t *out_pool_gen,
+                                            uint32_t *out_buf_id,
+                                            uint32_t *out_size,
+                                            uint32_t *out_stride_bytes,
+                                            uint32_t *out_color_format);
+void dijun_vpu_hw_mem_release_fallback_slot_on_err(struct dijun_vpu_hw_session *sess,
+                                                   uint32_t pool_gen,
+                                                   uint32_t buf_id);
+
+/* dijun_vpu_hw_rpu.c */
+int  dijun_vpu_has_annexb_start(const uint8_t *bs, size_t n);
+void dijun_vpu_scan_bitstream(uint32_t codec_type, const uint8_t *bs, size_t n,
+                              struct dijun_vpu_bs_scan_info *out);
+void dijun_vpu_pts_rpu_clear(struct dijun_vpu_hw_session *sess);
+void dijun_vpu_pts_ring_put(struct dijun_vpu_hw_session *sess, uint32_t pic_id, int64_t pts);
+int64_t dijun_vpu_pts_ring_take(struct dijun_vpu_hw_session *sess, uint32_t pic_id, int64_t fallback_pts);
+void dijun_vpu_rpu_ring_put(struct dijun_vpu_hw_session *sess, uint32_t pic_id, int64_t pts,
+                            const uint8_t *rpu, uint32_t rpu_len);
+uint32_t dijun_vpu_rpu_ring_take(struct dijun_vpu_hw_session *sess, uint32_t pic_id,
+                                 uint8_t *dst, uint32_t cap);
+
+/* dijun_vpu_hw_enc.c */
+int  dijun_vpu_hw_enc_smoke_once_diag(const struct dijun_vpu_hw_ops *hw, dijun_vpu_log_fn log_fn);
+int  dijun_vpu_hw_enc_smoke_once(const struct dijun_vpu_hw_ops *hw);
+int  dijun_vpu_hw_enc_init_session(struct dijun_vpu_hw_ctx *ctx, struct dijun_vpu_hw_session *sess);
+void dijun_vpu_hw_enc_release_session(struct dijun_vpu_hw_ctx *ctx, struct dijun_vpu_hw_session *sess);
+int  dijun_vpu_hw_enc_process_frame(struct dijun_vpu_hw_session *sess,
+                                    const struct dijun_vpu_process_req_v2 *req,
+                                    int in_fd, int out_fd,
+                                    struct dijun_vpu_process_resp_v2 *resp);
+void dijun_vpu_hw_enc_flush(struct dijun_vpu_hw_session *sess);
+int  dijun_vpu_hw_enc_drain_eos(struct dijun_vpu_hw_session *sess,
+                                const struct dijun_vpu_process_req_v2 *req,
+                                int out_fd,
+                                struct dijun_vpu_process_resp_v2 *resp);
+
+/* dijun_vpu_hw_dec.c */
+int  dijun_vpu_hw_dec_smoke_once_diag(const struct dijun_vpu_hw_ops *hw, dijun_vpu_log_fn log_fn);
+int  dijun_vpu_hw_dec_smoke_once(const struct dijun_vpu_hw_ops *hw);
+int  dijun_vpu_hw_dec_init_session(struct dijun_vpu_hw_ctx *ctx, struct dijun_vpu_hw_session *sess);
+void dijun_vpu_hw_dec_release_session(struct dijun_vpu_hw_ctx *ctx, struct dijun_vpu_hw_session *sess);
+int  dijun_vpu_hw_dec_reset_iq_for_reconfig(struct dijun_vpu_hw_session *sess);
+int  dijun_vpu_hw_dec_process_frame(struct dijun_vpu_hw_session *sess,
+                                    const struct dijun_vpu_process_req_v2 *req,
+                                    int in_fd, int out_fd,
+                                    struct dijun_vpu_process_resp_v2 *resp);
+void dijun_vpu_hw_dec_flush(struct dijun_vpu_hw_session *sess);
+int  dijun_vpu_hw_dec_drain_eos(struct dijun_vpu_hw_session *sess,
+                                const struct dijun_vpu_process_req_v2 *req,
+                                int out_fd,
+                                struct dijun_vpu_process_resp_v2 *resp);
+
+#ifdef __cplusplus
+}
+#endif
+
+#endif /* DIJUN_VPU_HW_CORE_H */

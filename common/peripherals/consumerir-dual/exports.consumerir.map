@@ -1,0 +1,7 @@
+{
+  global:
+    consumerir_open;
+    __cfi_check;
+  local:
+    *;
+};

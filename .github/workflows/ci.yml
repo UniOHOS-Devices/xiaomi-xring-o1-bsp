@@ -1,0 +1,33 @@
+name: xiaomi-xring-o1-bsp Hygiene & Static Gate
+
+on:
+  push:
+    branches: ["main"]
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - name: Run Hygiene & DCO Gate
+        run: python3 scripts/check_hygiene.py
+      - name: Verify Python & Shell Script Syntax
+        run: |
+          python3 -c '
+          import os, py_compile, subprocess
+          for dp, dn, fn in os.walk("."):
+              dn[:] = [d for d in dn if d != ".git"]
+              for f in fn:
+                  p = os.path.join(dp, f)
+                  if f.endswith(".py"):
+                      py_compile.compile(p, doraise=True)
+                  elif f.endswith(".sh"):
+                      subprocess.check_call(["bash", "-n", p])
+          print("BSP_SYNTAX_OK")
+          '

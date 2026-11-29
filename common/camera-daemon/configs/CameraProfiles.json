@@ -1,0 +1,2485 @@
+{
+  "version": "v2",
+  "cameraCapability": [
+    {
+      "cameraType": 1,
+      "cameraTypeData": [
+        {
+          "foldState": 2,
+          "foldStateData": [
+            {
+              "modeName": "LIGHT PAINTING",
+              "modeData": {
+                "photoProfiles": [
+                  {
+                    "ratio": "4:3",
+                    "profileWidth": 4096,
+                    "profileHeight": 3072,
+                    "format": [
+                      "JPEG"
+                    ]
+                  },
+                  {
+                    "ratio": "1:1",
+                    "profileWidth": 3072,
+                    "profileHeight": 3072,
+                    "format": [
+                      "JPEG"
+                    ]
+                  },
+                  {
+                    "ratio": "full",
+                    "profileWidth": 4160,
+                    "profileHeight": 1928,
+                    "format": [
+                      "JPEG"
+                    ]
+                  }
+                ],
+                "photoPreviewProfiles": [
+                  {
+                    "ratio": "4:3",
+                    "profileWidth": 1920,
+                    "profileHeight": 1440,
+                    "format": [
+                      "YUV_420_SP"
+                    ]
+                  }
+                ]
+              }
+            },
+            {
+              "modeName": "TIME-LAPSE",
+              "modeData": {
+                "photoProfiles": [
+                  {
+                    "ratio": "4K",
+                    "profileWidth": 3840,
+                    "profileHeight": 2160,
+                    "format": [
+                      "JPEG"
+                    ]
+                  },
+                  {
+                    "ratio": "full",
+                    "profileWidth": 2336,
+                    "profileHeight": 1080,
+                    "format": [
+                      "JPEG"
+                    ]
+                  },
+                  {
+                    "ratio": "16:9 1080p",
+                    "profileWidth": 1920,
+                    "profileHeight": 1080,
+                    "format": [
+                      "JPEG"
+                    ]
+                  },
+                  {
+                    "ratio": "16:9 720p",
+                    "profileWidth": 1280,
+                    "profileHeight": 720,
+                    "format": [
+                      "JPEG"
+                    ]
+                  }
+                ],
+                "videoProfiles": [
+                  {
+                    "ratio": "4K",
+                    "profileWidth": 3840,
+                    "profileHeight": 2160,
+                    "format": [
+                      "YUV_420_SP",
+                      "YCBCR_P010",
+                      "YCRCB_P010"
+                    ],
+                    "frameRateArray": [
+                      30
+                    ]
+                  },
+                  {
+                    "ratio": "full",
+                    "profileWidth": 2336,
+                    "profileHeight": 1080,
+                    "format": [
+                      "YUV_420_SP",
+                      "YCBCR_P010",
+                      "YCRCB_P010"
+                    ],
+                    "frameRateArray": [
+                      30
+                    ]
+                  },
+                  {
+                    "ratio": "16:9 1080p",
+                    "profileWidth": 1920,
+                    "profileHeight": 1080,
+                    "format": [
+                      "YUV_420_SP",
+                      "YCBCR_P010",
+                      "YCRCB_P010"
+                    ],
+                    "frameRateArray": [
+                      30
+                    ]
+                  },
+                  {
+                    "ratio": "16:9 720p",
+                    "profileWidth": 1280,
+                    "profileHeight": 720,
+                    "format": [
+                      "YUV_420_SP",
+                      "YCBCR_P010",
+                      "YCRCB_P010"
+                    ],
+                    "frameRateArray": [
+                      30
+                    ]
+                  }
+                ],
+                "videoPreviewProfiles": [
+                  {
+                    "ratio": "4K",
+                    "profileWidth": 1920,
+                    "profileHeight": 1080,
+                    "format": [
+                      "YUV_420_SP",
+                      "YCBCR_P010",
+                      "YCRCB_P010"
+                    ]
+                  },
+                  {
+                    "ratio": "full",
+                    "profileWidth": 2336,
+                    "profileHeight": 1080,
+                    "format": [
+                      "YUV_420_SP",
+                      "YCBCR_P010",
+                      "YCRCB_P010"
+                    ]
+                  },
+                  {
+                    "ratio": "16:9 1080p",
+                    "profileWidth": 1920,
+                    "profileHeight": 1080,
+                    "format": [
+                      "YUV_420_SP",
+                      "YCBCR_P010",
+                      "YCRCB_P010"
+                    ]
+                  },
+                  {
+                    "ratio": "16:9",
+                    "profileWidth": 1280,
+                    "profileHeight": 720,
+                    "format": [
+                      "YUV_420_SP",
+                      "YCBCR_P010",
+                      "YCRCB_P010"
+                    ]
+                  }
+                ]
+              }
+            },
+            {
+              "modeName": "VIDEO SNAPSHOT",
+              "modeData": {
+                "photoProfiles": [
+                  {
+                    "ratio": "4k",
+                    "profileWidth": 4096,
+                    "profileHeight": 2304,
+                    "format": [
+                      "JPEG"
+                    ]
+                  },
+                  {
+                    "ratio": "full",
+                    "profileWidth": 4160,
+                    "profileHeight": 1928,
+                    "format": [
+                      "JPEG"
+                    ]
+                  },
+                  {
+                    "ratio": "21:9",
+                    "profileWidth": 4096,
+                    "profileHeight": 1888,
+                    "format": [
+                      "JPEG"
+                    ]
+                  },
+                  {
+                    "ratio": "16:9 1080p",
+                    "profileWidth": 4096,
+                    "profileHeight": 2304,
+                    "format": [
+                      "JPEG"
+                    ]
+                  },
+                  {
+                    "ratio": "16:9 720p",
+                    "profileWidth": 4096,
+                    "profileHeight": 2304,
+                    "format": [
+                      "JPEG"
+                    ]
+                  },
+                  {
+                    "ratio": "1:1",
+                    "profileWidth": 3072,
+                    "profileHeight": 3072,
+                    "format": [
+                      "JPEG"
+                    ]
+                  }
+                ]
+              }
+            },
+            {
+              "modeName": "PRO",
+              "modeData": {
+                "lensMode": 1,
+                "photoProfiles": [
+                  {
+                    "ratio": "4:3 MAIN",
+                    "profileWidth": 4096,
+                    "profileHeight": 3072,
+                    "format": [
+                      "JPEG"
+                    ]
+                  },
+                  {
+                    "ratio": "4:3 WIDE",
+                    "profileWidth": 4096,
+                    "profileHeight": 3072,
+                    "format": [
+                      "JPEG"
+                    ]
+                  },
+                  {
+                    "ratio": "4:3 TELEPHOTO",
+                    "profileWidth": 4096,
+                    "profileHeight": 3072,
+                    "format": [
+                      "JPEG"
+                    ]
+                  },
+                  {
+                    "ratio": "1:1",
+                    "profileWidth": 3072,
+                    "profileHeight": 3072,
+                    "format": [
+                      "JPEG"
+                    ]
+                  },
+                  {
+                    "ratio": "full",
+                    "profileWidth": 4160,
+                    "profileHeight": 1928,
+                    "format": [
+                      "JPEG"
+                    ]
+                  }
+                ]
+              }
+            },
+            {
+              "modeName": "PRO-RAW",
+              "modeData": {
+                "photoProfiles": [
+                  {
+                    "ratio": "4:3",
+                    "profileWidth": 4096,
+                    "profileHeight": 3072,
+                    "format": [
+                      "DNG"
+                    ]
+                  },
+                  {
+                    "ratio": "1:1",
+                    "profileWidth": 3072,
+                    "profileHeight": 3072,
+                    "format": [
+                      "DNG"
+                    ]
+                  },
+                  {
+                    "ratio": "full",
+                    "profileWidth": 4160,
+                    "profileHeight": 1928,
+                    "format": [
+                      "DNG"
+                    ]
+                  }
+                ]
+              }
+            },
+            {
+              "modeName": "PRO-MAXRAW",
+              "modeData": {
+                "lensMode": 1,
+                "photoProfiles": [
+                  {
+                    "ratio": "4:3 MAIN",
+                    "profileWidth": 8192,
+                    "profileHeight": 6144,
+                    "format": [
+                      "DNG"
+                    ]
+                  },
+                  {
+                    "ratio": "4:3 WIDE",
+                    "profileWidth": 8192,
+                    "profileHeight": 6144,
+                    "format": [
+                      "DNG"
+                    ]
+                  },
+                  {
+                    "ratio": "4:3 TELEPHOTO",
+                    "profileWidth": 8192,
+                    "profileHeight": 6144,
+                    "format": [
+                      "DNG"
+                    ]
+                  }
+                ]
+              }
+            },
+            {
+              "modeName": "PORTRAIT",
+              "modeData": {
+                "photoPreviewProfiles": [
+                  {
+                    "ratio": "4:3",
+                    "profileWidth": 1440,
+                    "profileHeight": 1080,
+                    "format": [
+                      "YUV_420_SP"
+                    ]
+                  },
+                  {
+                    "ratio": "1:1",
+                    "profileWidth": 1088,
+                    "profileHeight": 1088,
+                    "format": [
+                      "YUV_420_SP"
+                    ]
+                  },
+                  {
+                    "ratio": "full",
+                    "profileWidth": 2336,
+                    "profileHeight": 1080,
+                    "format": [
+                      "YUV_420_SP"
+                    ]
+                  }
+                ],
+                "photoProfiles": [
+                  {
+                    "ratio": "4:3",
+                    "profileWidth": 4096,
+                    "profileHeight": 3072,
+                    "format": [
+                      "JPEG"
+                    ]
+                  },
+                  {
+                    "ratio": "1:1",
+                    "profileWidth": 3072,
+                    "profileHeight": 3072,
+                    "format": [
+                      "JPEG"
+                    ]
+                  },
+                  {
+                    "ratio": "full",
+                    "profileWidth": 4160,
+                    "profileHeight": 1928,
+                    "format": [
+                      "JPEG"
+                    ]
+                  }
+                ]
+              }
+            },
+            {
+              "modeName": "HIGH-RES",
+              "modeData": {
+                "lensMode": 1,
+                "photoProfiles": [
+                  {
+                    "ratio": "4:3 MAIN",
+                    "profileWidth": 8192,
+                    "profileHeight": 6144,
+                    "format": [
+                      "JPEG"
+                    ]
+                  },
+                  {
+                    "ratio": "4:3 WIDE",
+                    "profileWidth": 8192,
+                    "profileHeight": 6144,
+                    "format": [
+                      "JPEG"
+                    ]
+                  },
+                  {
+                    "ratio": "4:3 TELEPHOTO",
+                    "profileWidth": 8192,
+                    "profileHeight": 6144,
+                    "format": [
+                      "JPEG"
+                    ]
+                  }
+                ],
+                "photoPreviewProfiles": [
+                  {
+                    "ratio": "4:3 MAIN",
+                    "profileWidth": 1920,
+                    "profileHeight": 1440,
+                    "format": [
+                      "YUV_420_SP"
+                    ]
+                  },
+                  {
+                    "ratio": "4:3 WIDE",
+                    "profileWidth": 1920,
+                    "profileHeight": 1440,
+                    "format": [
+                      "YUV_420_SP"
+                    ]
+                  },
+                  {
+                    "ratio": "4:3 TELEPHOTO",
+                    "profileWidth": 1920,
+                    "profileHeight": 1440,
+                    "format": [
+                      "YUV_420_SP"
+                    ]
+                  }
+                ]
+              }
+            },
+            {
+              "modeName": "SLOW-MO",
+              "modeData": {
+                "videoProfiles": [
+                  {
+                    "ratio": "4K",
+                    "profileWidth": 3840,
+                    "profileHeight": 2160,
+                    "format": [
+                      "YUV_420_SP"
+                    ],
+                    "frameRateArray": [
+                      30,
+                      60
+                    ]
+                  },
+                  {
+                    "ratio": "21:9",
+                    "profileWidth": 2336,
+                    "profileHeight": 1080,
+                    "format": [
+                      "YUV_420_SP"
+                    ],
+                    "frameRateArray": [
+                      30,
+                      60
+                    ]
+                  },
+                  {
+                    "ratio": "16:9 1080p",
+                    "profileWidth": 1920,
+                    "profileHeight": 1080,
+                    "format": [
+                      "YUV_420_SP"
+                    ],
+                    "frameRateArray": [
+                      120,
+                      240
+                    ]
+                  },
+                  {
+                    "ratio": "16:9 720p",
+                    "profileWidth": 1280,
+                    "profileHeight": 720,
+                    "format": [
+                      "YUV_420_SP"
+                    ],
+                    "frameRateArray": [
+                      30,
+                      60
+                    ]
+                  }
+                ]
+              }
+            },
+            {
+              "modeName": "APERTURE_PHOTO",
+              "modeData": {
+                "photoPreviewProfiles": [
+                  {
+                    "ratio": "4:3",
+                    "profileWidth": 1440,
+                    "profileHeight": 1080,
+                    "format": [
+                      "YUV_420_SP"
+                    ]
+                  },
+                  {
+                    "ratio": "1:1",
+                    "profileWidth": 1088,
+                    "profileHeight": 1088,
+                    "format": [
+                      "YUV_420_SP"
+                    ]
+                  },
+                  {
+                    "ratio": "full",
+                    "profileWidth": 2336,
+                    "profileHeight": 1080,
+                    "format": [
+                      "YUV_420_SP"
+                    ]
+                  }
+                ],
+                "photoProfiles": [
+                  {
+                    "ratio": "4:3",
+                    "profileWidth": 4096,
+                    "profileHeight": 3072,
+                    "format": [
+                      "JPEG"
+                    ]
+                  },
+                  {
+                    "ratio": "1:1",
+                    "profileWidth": 3072,
+                    "profileHeight": 3072,
+                    "format": [
+                      "JPEG"
+                    ]
+                  },
+                  {
+                    "ratio": "full",
+                    "profileWidth": 4160,
+                    "profileHeight": 1928,
+                    "format": [
+                      "JPEG"
+                    ]
+                  }
+                ]
+              }
+            },
+            {
+              "modeName": "APERTURE_VIDEO",
+              "modeData": {
+                "videoProfiles": [
+                  {
+                    "ratio": "4K",
+                    "profileWidth": 3840,
+                    "profileHeight": 2160,
+                    "format": [
+                      "YUV_420_SP",
+                      "YCBCR_P010",
+                      "YCRCB_P010"
+                    ],
+                    "frameRateArray": [
+                      30
+                    ]
+                  },
+                  {
+                    "ratio": "full",
+                    "profileWidth": 2336,
+                    "profileHeight": 1080,
+                    "format": [
+                      "YUV_420_SP",
+                      "YCBCR_P010",
+                      "YCRCB_P010"
+                    ],
+                    "frameRateArray": [
+                      30
+                    ]
+                  },
+                  {
+                    "ratio": "16:9 1080p",
+                    "profileWidth": 1920,
+                    "profileHeight": 1080,
+                    "format": [
+                      "YUV_420_SP",
+                      "YCBCR_P010",
+                      "YCRCB_P010"
+                    ],
+                    "frameRateArray": [
+                      30
+                    ]
+                  },
+                  {
+                    "ratio": "16:9 720p",
+                    "profileWidth": 1280,
+                    "profileHeight": 720,
+                    "format": [
+                      "YUV_420_SP",
+                      "YCBCR_P010",
+                      "YCRCB_P010"
+                    ],
+                    "frameRateArray": [
+                      30
+                    ]
+                  }
+                ]
+              }
+            },
+            {
+              "modeName": "PHOTO",
+              "modeData": {
+                "photoProfiles": [
+                  {
+                    "ratio": "4:3",
+                    "profileWidth": 4096,
+                    "profileHeight": 3072,
+                    "format": [
+                      "JPEG"
+                    ]
+                  },
+                  {
+                    "ratio": "1:1",
+                    "profileWidth": 3072,
+                    "profileHeight": 3072,
+                    "format": [
+                      "JPEG"
+                    ]
+                  },
+                  {
+                    "ratio": "full",
+                    "profileWidth": 4160,
+                    "profileHeight": 1928,
+                    "format": [
+                      "JPEG"
+                    ]
+                  }
+                ]
+              }
+            },
+            {
+              "modeName": "STITCHING",
+              "modeData": {
+                "photoProfiles": [
+                  {
+                    "ratio": "4:3",
+                    "profileWidth": 8192,
+                    "profileHeight": 3072,
+                    "format": [
+                      "JPEG"
+                    ]
+                  },
+                  {
+                    "ratio": "1:1",
+                    "profileWidth": 3072,
+                    "profileHeight": 3072,
+                    "format": [
+                      "JPEG"
+                    ]
+                  },
+                  {
+                    "ratio": "full",
+                    "profileWidth": 4160,
+                    "profileHeight": 1928,
+                    "format": [
+                      "JPEG"
+                    ]
+                  }
+                ],
+                "photoPreviewProfiles": [
+                  {
+                    "ratio": "4:3",
+                    "profileWidth": 1440,
+                    "profileHeight": 1080,
+                    "format": [
+                      "YUV_420_SP"
+                    ]
+                  },
+                  {
+                    "ratio": "1:1",
+                    "profileWidth": 1088,
+                    "profileHeight": 1088,
+                    "format": [
+                      "YUV_420_SP"
+                    ]
+                  },
+                  {
+                    "ratio": "full",
+                    "profileWidth": 2336,
+                    "profileHeight": 1080,
+                    "format": [
+                      "YUV_420_SP"
+                    ]
+                  }
+                ]
+              }
+            },
+            {
+              "modeName": "SUPER_MACRO_VIDEO",
+              "modeData": {
+                "videoProfiles": [
+                  {
+                    "ratio": "4K",
+                    "profileWidth": 3840,
+                    "profileHeight": 2160,
+                    "format": [
+                      "YUV_420_SP",
+                      "YCBCR_P010",
+                      "YCRCB_P010"
+                    ],
+                    "frameRateArray": [
+                      30,
+                      60
+                    ]
+                  },
+                  {
+                    "ratio": "full",
+                    "profileWidth": 2336,
+                    "profileHeight": 1080,
+                    "format": [
+                      "YUV_420_SP",
+                      "YCBCR_P010",
+                      "YCRCB_P010"
+                    ],
+                    "frameRateArray": [
+                      30,
+                      60
+                    ]
+                  },
+                  {
+                    "ratio": "16:9 1080p",
+                    "profileWidth": 1920,
+                    "profileHeight": 1080,
+                    "format": [
+                      "YUV_420_SP",
+                      "YCBCR_P010",
+                      "YCRCB_P010"
+                    ],
+                    "frameRateArray": [
+                      30,
+                      60
+                    ]
+                  },
+                  {
+                    "ratio": "16:9 720p",
+                    "profileWidth": 1280,
+                    "profileHeight": 720,
+                    "format": [
+                      "YUV_420_SP",
+                      "YCBCR_P010",
+                      "YCRCB_P010"
+                    ],
+                    "frameRateArray": [
+                      30,
+                      60
+                    ]
+                  }
+                ]
+              }
+            },
+            {
+              "foldStatus": 0,
+              "modeName": "SUPER MACRO",
+              "modeData": {
+                "photoProfiles": [
+                  {
+                    "ratio": "4:3",
+                    "profileWidth": 4096,
+                    "profileHeight": 3072,
+                    "format": [
+                      "JPEG"
+                    ]
+                  },
+                  {
+                    "ratio": "1:1",
+                    "profileWidth": 3072,
+                    "profileHeight": 3072,
+                    "format": [
+                      "JPEG"
+                    ]
+                  },
+                  {
+                    "ratio": "full",
+                    "profileWidth": 4160,
+                    "profileHeight": 1928,
+                    "format": [
+                      "JPEG"
+                    ]
+                  }
+                ],
+                "photoPreviewProfiles": [
+                  {
+                    "ratio": "4:3",
+                    "profileWidth": 1440,
+                    "profileHeight": 1080,
+                    "format": [
+                      "YUV_420_SP"
+                    ]
+                  },
+                  {
+                    "ratio": "1:1",
+                    "profileWidth": 1088,
+                    "profileHeight": 1088,
+                    "format": [
+                      "YUV_420_SP"
+                    ]
+                  },
+                  {
+                    "ratio": "full",
+                    "profileWidth": 2336,
+                    "profileHeight": 1080,
+                    "format": [
+                      "YUV_420_SP"
+                    ]
+                  }
+                ]
+              }
+            },
+            {
+              "foldStatus": 0,
+              "modeName": "SUPER_MACRO_PHOTO",
+              "modeData": {
+                "photoProfiles": [
+                  {
+                    "ratio": "4:3",
+                    "profileWidth": 4096,
+                    "profileHeight": 3072,
+                    "format": [
+                      "JPEG"
+                    ]
+                  },
+                  {
+                    "ratio": "1:1",
+                    "profileWidth": 3072,
+                    "profileHeight": 3072,
+                    "format": [
+                      "JPEG"
+                    ]
+                  },
+                  {
+                    "ratio": "full",
+                    "profileWidth": 4160,
+                    "profileHeight": 1928,
+                    "format": [
+                      "JPEG"
+                    ]
+                  }
+                ],
+                "photoPreviewProfiles": [
+                  {
+                    "ratio": "4:3",
+                    "profileWidth": 1440,
+                    "profileHeight": 1080,
+                    "format": [
+                      "YUV_420_SP"
+                    ]
+                  },
+                  {
+                    "ratio": "1:1",
+                    "profileWidth": 1088,
+                    "profileHeight": 1088,
+                    "format": [
+                      "YUV_420_SP"
+                    ]
+                  },
+                  {
+                    "ratio": "full",
+                    "profileWidth": 2336,
+                    "profileHeight": 1080,
+                    "format": [
+                      "YUV_420_SP"
+                    ]
+                  }
+                ]
+              }
+            },
+            {
+              "foldStatus": 0,
+              "modeName": "PANORAMA",
+              "modeData": {
+                "photoProfiles": [
+                  {
+                    "ratio": "4:3",
+                    "profileWidth": 8192,
+                    "profileHeight": 3072,
+                    "format": [
+                      "JPEG"
+                    ]
+                  },
+                  {
+                    "ratio": "1:1",
+                    "profileWidth": 3072,
+                    "profileHeight": 3072,
+                    "format": [
+                      "JPEG"
+                    ]
+                  },
+                  {
+                    "ratio": "full",
+                    "profileWidth": 4160,
+                    "profileHeight": 1928,
+                    "format": [
+                      "JPEG"
+                    ]
+                  }
+                ],
+                "photoPreviewProfiles": [
+                  {
+                    "ratio": "4:3",
+                    "profileWidth": 1440,
+                    "profileHeight": 1080,
+                    "format": [
+                      "YUV_420_SP"
+                    ]
+                  },
+                  {
+                    "ratio": "1:1",
+                    "profileWidth": 1088,
+                    "profileHeight": 1088,
+                    "format": [
+                      "YUV_420_SP"
+                    ]
+                  },
+                  {
+                    "ratio": "full",
+                    "profileWidth": 2336,
+                    "profileHeight": 1080,
+                    "format": [
+                      "YUV_420_SP"
+                    ]
+                  }
+                ]
+              }
+            },
+            {
+              "foldStatus": 0,
+              "modeName": "NIGHT",
+              "modeData": {
+                "photoProfiles": [
+                  {
+                    "ratio": "4:3",
+                    "profileWidth": 4096,
+                    "profileHeight": 3072,
+                    "format": [
+                      "JPEG"
+                    ]
+                  },
+                  {
+                    "ratio": "1:1",
+                    "profileWidth": 3072,
+                    "profileHeight": 3072,
+                    "format": [
+                      "JPEG"
+                    ]
+                  },
+                  {
+                    "ratio": "full",
+                    "profileWidth": 4160,
+                    "profileHeight": 1928,
+                    "format": [
+                      "JPEG"
+                    ]
+                  }
+                ],
+                "photoPreviewProfiles": [
+                  {
+                    "ratio": "4:3",
+                    "profileWidth": 1440,
+                    "profileHeight": 1080,
+                    "format": [
+                      "YUV_420_SP"
+                    ]
+                  },
+                  {
+                    "ratio": "1:1",
+                    "profileWidth": 1088,
+                    "profileHeight": 1088,
+                    "format": [
+                      "YUV_420_SP"
+                    ]
+                  },
+                  {
+                    "ratio": "full",
+                    "profileWidth": 2336,
+                    "profileHeight": 1080,
+                    "format": [
+                      "YUV_420_SP"
+                    ]
+                  }
+                ]
+              }
+            }
+          ],
+          "defaultData": {
+            "photoProfiles": [
+              {
+                "ratio": "4:3",
+                "profileWidth": 4096,
+                "profileHeight": 3072,
+                "format": [
+                  "JPEG"
+                ]
+              },
+              {
+                "ratio": "1:1",
+                "profileWidth": 3072,
+                "profileHeight": 3072,
+                "format": [
+                  "JPEG"
+                ]
+              },
+              {
+                "ratio": "full",
+                "profileWidth": 4160,
+                "profileHeight": 1928,
+                "format": [
+                  "JPEG"
+                ]
+              }
+            ],
+            "photoPreviewProfiles": [
+              {
+                "ratio": "4:3",
+                "profileWidth": 1920,
+                "profileHeight": 1440,
+                "format": [
+                  "YUV_420_SP"
+                ]
+              },
+              {
+                "ratio": "1:1",
+                "profileWidth": 1440,
+                "profileHeight": 1440,
+                "format": [
+                  "YUV_420_SP"
+                ]
+              },
+              {
+                "ratio": "full",
+                "profileWidth": 2336,
+                "profileHeight": 1080,
+                "format": [
+                  "YUV_420_SP"
+                ]
+              }
+            ],
+            "videoProfiles": [
+              {
+                "ratio": "8K",
+                "profileWidth": 7680,
+                "profileHeight": 4320,
+                "format": [
+                  "YUV_420_SP"
+                ],
+                "frameRateArray": [
+                  24,
+                  30
+                ]
+              },
+              {
+                "ratio": "4K",
+                "profileWidth": 3840,
+                "profileHeight": 2160,
+                "format": [
+                  "YUV_420_SP",
+                  "YCBCR_P010",
+                  "YCRCB_P010"
+                ],
+                "frameRateArray": [
+                  30,
+                  60
+                ]
+              },
+              {
+                "ratio": "full",
+                "profileWidth": 2336,
+                "profileHeight": 1080,
+                "format": [
+                  "YUV_420_SP",
+                  "YCBCR_P010",
+                  "YCRCB_P010"
+                ],
+                "frameRateArray": [
+                  30,
+                  60
+                ]
+              },
+              {
+                "ratio": "16:9 1080p",
+                "profileWidth": 1920,
+                "profileHeight": 1080,
+                "format": [
+                  "YUV_420_SP",
+                  "YCBCR_P010",
+                  "YCRCB_P010"
+                ],
+                "frameRateArray": [
+                  30,
+                  60
+                ]
+              },
+              {
+                "ratio": "16:9 720p",
+                "profileWidth": 1280,
+                "profileHeight": 720,
+                "format": [
+                  "YUV_420_SP",
+                  "YCBCR_P010",
+                  "YCRCB_P010"
+                ],
+                "frameRateArray": [
+                  30,
+                  60
+                ]
+              }
+            ],
+            "videoPreviewProfiles": [
+              {
+                "ratio": "8K",
+                "profileWidth": 1920,
+                "profileHeight": 1080,
+                "format": [
+                  "YUV_420_SP",
+                  "YCBCR_P010",
+                  "YCRCB_P010"
+                ]
+              },
+              {
+                "ratio": "4K",
+                "profileWidth": 1920,
+                "profileHeight": 1080,
+                "format": [
+                  "YUV_420_SP",
+                  "YCBCR_P010",
+                  "YCRCB_P010"
+                ]
+              },
+              {
+                "ratio": "full",
+                "profileWidth": 2336,
+                "profileHeight": 1080,
+                "format": [
+                  "YUV_420_SP",
+                  "YCBCR_P010",
+                  "YCRCB_P010"
+                ]
+              },
+              {
+                "ratio": "16:9 1080p",
+                "profileWidth": 1920,
+                "profileHeight": 1080,
+                "format": [
+                  "YUV_420_SP",
+                  "YCBCR_P010",
+                  "YCRCB_P010"
+                ]
+              },
+              {
+                "ratio": "16:9",
+                "profileWidth": 1280,
+                "profileHeight": 720,
+                "format": [
+                  "YUV_420_SP",
+                  "YCBCR_P010",
+                  "YCRCB_P010"
+                ]
+              }
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "cameraType": 2,
+      "cameraTypeData": [
+        {
+          "foldState": 2,
+          "foldStateData": [
+            {
+              "modeName": "TIME-LAPSE",
+              "modeData": {
+                "videoProfiles": [
+                  {
+                    "ratio": "4K",
+                    "profileWidth": 3840,
+                    "profileHeight": 2160,
+                    "format": [
+                      "YUV_420_SP"
+                    ],
+                    "frameRateArray": [
+                      30
+                    ]
+                  },
+                  {
+                    "ratio": "full",
+                    "profileWidth": 2336,
+                    "profileHeight": 1080,
+                    "format": [
+                      "YUV_420_SP"
+                    ],
+                    "frameRateArray": [
+                      30
+                    ]
+                  },
+                  {
+                    "ratio": "16:9 1080p",
+                    "profileWidth": 1920,
+                    "profileHeight": 1080,
+                    "format": [
+                      "YUV_420_SP"
+                    ],
+                    "frameRateArray": [
+                      30
+                    ]
+                  },
+                  {
+                    "ratio": "16:9 720p",
+                    "profileWidth": 1280,
+                    "profileHeight": 720,
+                    "format": [
+                      "YUV_420_SP"
+                    ],
+                    "frameRateArray": [
+                      30
+                    ]
+                  }
+                ],
+                "videoPreviewProfiles": [
+                  {
+                    "ratio": "4K",
+                    "profileWidth": 1920,
+                    "profileHeight": 1080,
+                    "format": [
+                      "YUV_420_SP"
+                    ]
+                  },
+                  {
+                    "ratio": "full",
+                    "profileWidth": 2336,
+                    "profileHeight": 1080,
+                    "format": [
+                      "YUV_420_SP"
+                    ]
+                  },
+                  {
+                    "ratio": "16:9 1080p",
+                    "profileWidth": 1920,
+                    "profileHeight": 1080,
+                    "format": [
+                      "YUV_420_SP"
+                    ]
+                  },
+                  {
+                    "ratio": "16:9",
+                    "profileWidth": 1280,
+                    "profileHeight": 720,
+                    "format": [
+                      "YUV_420_SP"
+                    ]
+                  }
+                ]
+              }
+            },
+            {
+              "modeName": "VIDEO SNAPSHOT",
+              "modeData": {
+                "photoProfiles": [
+                  {
+                    "ratio": "4k",
+                    "profileWidth": 4576,
+                    "profileHeight": 2576,
+                    "format": [
+                      "JPEG"
+                    ]
+                  },
+                  {
+                    "ratio": "full",
+                    "profileWidth": 4592,
+                    "profileHeight": 2128,
+                    "format": [
+                      "JPEG"
+                    ]
+                  },
+                  {
+                    "ratio": "16:9 1080p",
+                    "profileWidth": 4576,
+                    "profileHeight": 2576,
+                    "format": [
+                      "JPEG"
+                    ]
+                  },
+                  {
+                    "ratio": "16:9 720p",
+                    "profileWidth": 4576,
+                    "profileHeight": 2576,
+                    "format": [
+                      "JPEG"
+                    ]
+                  },
+                  {
+                    "ratio": "1:1",
+                    "profileWidth": 3440,
+                    "profileHeight": 3440,
+                    "format": [
+                      "JPEG"
+                    ]
+                  }
+                ]
+              }
+            },
+            {
+              "modeName": "SLOW-MO",
+              "modeData": {
+                "videoProfiles": [
+                  {
+                    "ratio": "4K",
+                    "profileWidth": 3840,
+                    "profileHeight": 2160,
+                    "format": [
+                      "YUV_420_SP"
+                    ],
+                    "frameRateArray": [
+                      30,
+                      60
+                    ]
+                  },
+                  {
+                    "ratio": "21:9",
+                    "profileWidth": 2336,
+                    "profileHeight": 1080,
+                    "format": [
+                      "YUV_420_SP"
+                    ],
+                    "frameRateArray": [
+                      30,
+                      60
+                    ]
+                  },
+                  {
+                    "ratio": "16:9 1080p",
+                    "profileWidth": 1920,
+                    "profileHeight": 1080,
+                    "format": [
+                      "YUV_420_SP"
+                    ],
+                    "frameRateArray": [
+                      30,
+                      60
+                    ]
+                  },
+                  {
+                    "ratio": "16:9 720p",
+                    "profileWidth": 1280,
+                    "profileHeight": 720,
+                    "format": [
+                      "YUV_420_SP"
+                    ],
+                    "frameRateArray": [
+                      30,
+                      60
+                    ]
+                  }
+                ]
+              }
+            },
+            {
+              "modeName": "PORTRAIT",
+              "modeData": {
+                "photoPreviewProfiles": [
+                  {
+                    "ratio": "4:3",
+                    "profileWidth": 1440,
+                    "profileHeight": 1080,
+                    "format": [
+                      "YUV_420_SP"
+                    ]
+                  },
+                  {
+                    "ratio": "1:1",
+                    "profileWidth": 1088,
+                    "profileHeight": 1088,
+                    "format": [
+                      "YUV_420_SP"
+                    ]
+                  },
+                  {
+                    "ratio": "full",
+                    "profileWidth": 2336,
+                    "profileHeight": 1080,
+                    "format": [
+                      "YUV_420_SP"
+                    ]
+                  }
+                ],
+                "photoProfiles": [
+                  {
+                    "ratio": "4:3",
+                    "profileWidth": 3264,
+                    "profileHeight": 2448,
+                    "format": [
+                      "JPEG"
+                    ]
+                  },
+                  {
+                    "ratio": "1:1",
+                    "profileWidth": 2448,
+                    "profileHeight": 2448,
+                    "format": [
+                      "JPEG"
+                    ]
+                  },
+                  {
+                    "ratio": "full",
+                    "profileWidth": 4160,
+                    "profileHeight": 1928,
+                    "format": [
+                      "JPEG"
+                    ]
+                  }
+                ]
+              }
+            },
+            {
+              "modeName": "NIGHT",
+              "modeData": {
+                "photoPreviewProfiles": [
+                  {
+                    "ratio": "4:3",
+                    "profileWidth": 1440,
+                    "profileHeight": 1080,
+                    "format": [
+                      "YUV_420_SP"
+                    ]
+                  },
+                  {
+                    "ratio": "1:1",
+                    "profileWidth": 1088,
+                    "profileHeight": 1088,
+                    "format": [
+                      "YUV_420_SP"
+                    ]
+                  },
+                  {
+                    "ratio": "full",
+                    "profileWidth": 2336,
+                    "profileHeight": 1080,
+                    "format": [
+                      "YUV_420_SP"
+                    ]
+                  }
+                ],
+                "photoProfiles": [
+                  {
+                    "ratio": "4:3",
+                    "profileWidth": 3264,
+                    "profileHeight": 2448,
+                    "format": [
+                      "JPEG"
+                    ]
+                  },
+                  {
+                    "ratio": "1:1",
+                    "profileWidth": 2448,
+                    "profileHeight": 2448,
+                    "format": [
+                      "JPEG"
+                    ]
+                  },
+                  {
+                    "ratio": "full",
+                    "profileWidth": 4160,
+                    "profileHeight": 1928,
+                    "format": [
+                      "JPEG"
+                    ]
+                  }
+                ]
+              }
+            },
+            {
+              "modeName": "PHOTO",
+              "modeData": {
+                "photoProfiles": [
+                  {
+                    "ratio": "4:3",
+                    "profileWidth": 4160,
+                    "profileHeight": 3120,
+                    "format": [
+                      "JPEG"
+                    ]
+                  },
+                  {
+                    "ratio": "1:1",
+                    "profileWidth": 3120,
+                    "profileHeight": 3120,
+                    "format": [
+                      "JPEG"
+                    ]
+                  },
+                  {
+                    "ratio": "full",
+                    "profileWidth": 4160,
+                    "profileHeight": 1928,
+                    "format": [
+                      "JPEG"
+                    ]
+                  }
+                ]
+              }
+            },
+            {
+              "foldStatus": 0,
+              "modeName": "HIGH-RES",
+              "modeData": {
+                "photoProfiles": [
+                  {
+                    "ratio": "4:3 MAIN",
+                    "profileWidth": 6528,
+                    "profileHeight": 4896,
+                    "format": [
+                      "JPEG"
+                    ]
+                  }
+                ],
+                "photoPreviewProfiles": [
+                  {
+                    "ratio": "4:3 MAIN",
+                    "profileWidth": 1920,
+                    "profileHeight": 1440,
+                    "format": [
+                      "YUV_420_SP"
+                    ]
+                  }
+                ]
+              }
+            }
+          ],
+          "defaultData": {
+            "photoProfiles": [
+              {
+                "ratio": "4:3",
+                "profileWidth": 4160,
+                "profileHeight": 3120,
+                "format": [
+                  "JPEG"
+                ]
+              },
+              {
+                "ratio": "1:1",
+                "profileWidth": 3120,
+                "profileHeight": 3120,
+                "format": [
+                  "JPEG"
+                ]
+              },
+              {
+                "ratio": "full",
+                "profileWidth": 4160,
+                "profileHeight": 1928,
+                "format": [
+                  "JPEG"
+                ]
+              }
+            ],
+            "photoPreviewProfiles": [
+              {
+                "ratio": "4:3",
+                "profileWidth": 1920,
+                "profileHeight": 1440,
+                "format": [
+                  "YUV_420_SP"
+                ]
+              },
+              {
+                "ratio": "1:1",
+                "profileWidth": 1440,
+                "profileHeight": 1440,
+                "format": [
+                  "YUV_420_SP"
+                ]
+              },
+              {
+                "ratio": "full",
+                "profileWidth": 2336,
+                "profileHeight": 1080,
+                "format": [
+                  "YUV_420_SP"
+                ]
+              }
+            ],
+            "videoProfiles": [
+              {
+                "ratio": "4K",
+                "profileWidth": 3840,
+                "profileHeight": 2160,
+                "format": [
+                  "YUV_420_SP"
+                ],
+                "frameRateArray": [
+                  30,
+                  60
+                ]
+              },
+              {
+                "ratio": "full",
+                "profileWidth": 2336,
+                "profileHeight": 1080,
+                "format": [
+                  "YUV_420_SP"
+                ],
+                "frameRateArray": [
+                  30,
+                  60
+                ]
+              },
+              {
+                "ratio": "16:9 1080p",
+                "profileWidth": 1920,
+                "profileHeight": 1080,
+                "format": [
+                  "YUV_420_SP"
+                ],
+                "frameRateArray": [
+                  30,
+                  60
+                ]
+              },
+              {
+                "ratio": "16:9 720p",
+                "profileWidth": 1280,
+                "profileHeight": 720,
+                "format": [
+                  "YUV_420_SP"
+                ],
+                "frameRateArray": [
+                  30,
+                  60
+                ]
+              }
+            ],
+            "videoPreviewProfiles": [
+              {
+                "ratio": "4K",
+                "profileWidth": 1920,
+                "profileHeight": 1080,
+                "format": [
+                  "YUV_420_SP"
+                ]
+              },
+              {
+                "ratio": "full",
+                "profileWidth": 2336,
+                "profileHeight": 1080,
+                "format": [
+                  "YUV_420_SP"
+                ]
+              },
+              {
+                "ratio": "16:9 1080p",
+                "profileWidth": 1920,
+                "profileHeight": 1080,
+                "format": [
+                  "YUV_420_SP"
+                ]
+              },
+              {
+                "ratio": "16:9",
+                "profileWidth": 1280,
+                "profileHeight": 720,
+                "format": [
+                  "YUV_420_SP"
+                ]
+              }
+            ]
+          }
+        }
+      ]
+    }
+  ],
+  "zoomParameter": [
+    {
+      "cameraType": 1,
+      "cameraTypeData": [
+        {
+          "modeName": "SNAPSHOT",
+          "quickZoomArray": [
+            0.6,
+            1,
+            2,
+            5,
+            10
+          ],
+          "opticalZoomArray": [
+            0.6,
+            1,
+            1.5,
+            2,
+            5,
+            10
+          ]
+        },
+        {
+          "modeName": "CINEMA",
+          "quickZoomArray": [
+            1,
+            2,
+            5
+          ],
+          "opticalZoomArray": [
+            1,
+            1.5,
+            2,
+            5
+          ]
+        },
+        {
+          "modeName": "PORTRAIT",
+          "quickZoomArray": [
+            1,
+            2,
+            5
+          ],
+          "opticalZoomArray": [
+            1,
+            1.5,
+            2,
+            5
+          ]
+        },
+        {
+          "modeName": "SLOW-MO",
+          "quickZoomArray": [
+            0.6,
+            1,
+            2,
+            5,
+            10
+          ],
+          "opticalZoomArray": [
+            0.6,
+            1,
+            1.5,
+            2,
+            5,
+            10,
+            20
+          ]
+        },
+        {
+          "modeName": "TIME-LAPSE",
+          "quickZoomArray": [
+            0.6,
+            1,
+            2,
+            5,
+            10
+          ],
+          "opticalZoomArray": [
+            0.6,
+            1,
+            1.5,
+            2,
+            5,
+            10,
+            15,
+            20
+          ]
+        },
+        {
+          "modeName": "HIGH-RES",
+          "quickZoomArray": [
+            0.6,
+            1,
+            5
+          ],
+          "opticalZoomArray": [
+            0.6,
+            1,
+            5
+          ]
+        },
+        {
+          "modeName": "PRO-RAW",
+          "quickZoomArray": [
+            0.6,
+            1,
+            5
+          ],
+          "opticalZoomArray": [
+            0.6,
+            1,
+            5,
+            20
+          ]
+        },
+        {
+          "modeName": "PRO-MAXRAW",
+          "quickZoomArray": [
+            0.6,
+            1,
+            5
+          ],
+          "opticalZoomArray": [
+            0.6,
+            1,
+            5
+          ]
+        },
+        {
+          "modeName": "SUPER_MACRO_PHOTO",
+          "quickZoomArray": [
+            0.6,
+            1,
+            2,
+            5,
+            10
+          ],
+          "opticalZoomArray": [
+            0.6,
+            1,
+            1.5,
+            2,
+            5,
+            10
+          ]
+        },
+        {
+          "modeName": "SUPER_MACRO_VIDEO",
+          "quickZoomArray": [
+            0.6,
+            1,
+            2,
+            5,
+            10
+          ],
+          "opticalZoomArray": [
+            0.6,
+            1,
+            1.5,
+            2,
+            5,
+            10
+          ]
+        },
+        {
+          "modeName": "APERTURE_PHOTO",
+          "quickZoomArray": [
+            1,
+            2,
+            5
+          ],
+          "opticalZoomArray": [
+            1,
+            1.5,
+            2,
+            5
+          ]
+        },
+        {
+          "modeName": "PANORAMA",
+          "quickZoomArray": [
+            1,
+            2,
+            5
+          ],
+          "opticalZoomArray": [
+            1,
+            2,
+            5
+          ]
+        },
+        {
+          "modeName": "LIGHT PAINTING",
+          "quickZoomArray": [
+            0.6,
+            1,
+            2,
+            5,
+            10
+          ],
+          "opticalZoomArray": [
+            0.6,
+            1,
+            1.5,
+            2,
+            5,
+            10,
+            15,
+            20,
+            30
+          ]
+        },
+        {
+          "modeName": "APERTURE_VIDEO",
+          "quickZoomArray": [
+            1,
+            2,
+            5
+          ],
+          "opticalZoomArray": [
+            1,
+            1.5,
+            2,
+            5
+          ]
+        },
+        {
+          "modeName": "STITCHING",
+          "quickZoomArray": [
+            1,
+            2,
+            5
+          ],
+          "opticalZoomArray": [
+            1,
+            2,
+            5
+          ]
+        }
+      ],
+      "defaultData": [
+        {
+          "modeName": "PHOTO",
+          "quickZoomArray": [
+            0.6,
+            1,
+            2,
+            5,
+            10
+          ],
+          "opticalZoomArray": [
+            0.6,
+            1,
+            1.5,
+            2,
+            5,
+            10,
+            15,
+            20,
+            30
+          ]
+        },
+        {
+          "modeName": "VIDEO",
+          "quickZoomArray": [
+            0.6,
+            1,
+            2,
+            5,
+            10
+          ],
+          "opticalZoomArray": [
+            0.6,
+            1,
+            1.5,
+            2,
+            5,
+            10
+          ]
+        }
+      ]
+    },
+    {
+      "cameraType": 2,
+      "cameraTypeData": [
+        {
+          "modeName": "SLOW-MO",
+          "quickZoomArray": [],
+          "opticalZoomArray": []
+        }
+      ],
+      "defaultData": [
+        {
+          "modeName": "PHOTO",
+          "quickZoomArray": [
+            1,
+            2
+          ],
+          "opticalZoomArray": [
+            1,
+            1.458,
+            2
+          ]
+        },
+        {
+          "modeName": "VIDEO",
+          "quickZoomArray": [
+            1,
+            2
+          ],
+          "opticalZoomArray": [
+            1,
+            1.458,
+            2
+          ]
+        }
+      ]
+    }
+  ],
+  "extensionLensZoomParameter": [
+    {
+      "cameraType": 1,
+      "cameraTypeData": [
+        {
+          "modeName": "SNAPSHOT",
+          "quickZoomArray": [
+            0.6,
+            1,
+            2,
+            5,
+            10
+          ],
+          "opticalZoomArray": [
+            0.6,
+            1,
+            1.5,
+            2,
+            5,
+            10
+          ]
+        },
+        {
+          "modeName": "CINEMA",
+          "quickZoomArray": [
+            1,
+            5,
+            10
+          ],
+          "opticalZoomArray": [
+            1,
+            1.5,
+            5,
+            10
+          ]
+        },
+        {
+          "modeName": "PORTRAIT",
+          "quickZoomArray": [
+            1,
+            2,
+            5
+          ],
+          "opticalZoomArray": [
+            1,
+            1.5,
+            2,
+            5
+          ]
+        },
+        {
+          "modeName": "SLOW-MO",
+          "quickZoomArray": [
+            1,
+            5,
+            10
+          ],
+          "opticalZoomArray": [
+            1,
+            1.5,
+            5,
+            10
+          ]
+        },
+        {
+          "modeName": "TIME-LAPSE",
+          "quickZoomArray": [
+            1,
+            5,
+            10
+          ],
+          "opticalZoomArray": [
+            1,
+            1.5,
+            5,
+            10,
+            15,
+            30
+          ]
+        },
+        {
+          "modeName": "HIGH-RES",
+          "quickZoomArray": [
+            0.6,
+            1,
+            5
+          ],
+          "opticalZoomArray": [
+            0.6,
+            1,
+            5
+          ]
+        },
+        {
+          "modeName": "PRO-RAW",
+          "quickZoomArray": [
+            1,
+            5,
+            10
+          ],
+          "opticalZoomArray": [
+            1,
+            5,
+            10
+          ]
+        },
+        {
+          "modeName": "PRO-MAXRAW",
+          "quickZoomArray": [
+            1,
+            5,
+            10
+          ],
+          "opticalZoomArray": [
+            1,
+            5,
+            10
+          ]
+        },
+        {
+          "modeName": "PANORAMA",
+          "quickZoomArray": [
+            1,
+            2,
+            5
+          ],
+          "opticalZoomArray": [
+            1,
+            2,
+            5
+          ]
+        },
+        {
+          "modeName": "LIGHT PAINTING",
+          "quickZoomArray": [
+            1,
+            5,
+            10
+          ],
+          "opticalZoomArray": [
+            1,
+            1.5,
+            5,
+            10,
+            15,
+            20,
+            30
+          ]
+        },
+        {
+          "modeName": "STITCHING",
+          "quickZoomArray": [
+            1,
+            2,
+            5
+          ],
+          "opticalZoomArray": [
+            1,
+            2,
+            5
+          ]
+        },
+        {
+          "modeName": "NIGHT",
+          "quickZoomArray": [
+            0.6,
+            1,
+            2,
+            5,
+            10
+          ],
+          "opticalZoomArray": [
+            0.6,
+            1,
+            1.5,
+            2,
+            5,
+            10
+          ]
+        }
+      ],
+      "defaultData": [
+        {
+          "modeName": "PHOTO",
+          "quickZoomArray": [
+            1,
+            5,
+            10
+          ],
+          "opticalZoomArray": [
+            1,
+            1.5,
+            5,
+            10,
+            15,
+            20,
+            30
+          ]
+        },
+        {
+          "modeName": "VIDEO",
+          "quickZoomArray": [
+            0.6,
+            1,
+            2,
+            5,
+            10
+          ],
+          "opticalZoomArray": [
+            0.6,
+            1,
+            1.5,
+            2,
+            5,
+            10
+          ]
+        }
+      ]
+    }
+  ],
+  "supportedMode": {
+    "modeBarList": [
+      "NIGHT",
+      "SNAPSHOT",
+      "PORTRAIT",
+      "PHOTO",
+      "VIDEO",
+      "CINEMA",
+      "PRO"
+    ],
+    "moreModeList": [
+      "SUPER MACRO",
+      "HIGH-RES",
+      "SLOW-MO",
+      "APERTURE",
+      "TIME-LAPSE",
+      "LIGHT PAINTING",
+      "STITCHING",
+      "DOCUMENT_SCAN"
+    ],
+    "filteredModeList": []
+  },
+  "startupGuidancePages": [
+    "XMAGE_SMART_CAPTURE",
+    "POSE_RECOMMEND",
+    "CELIA_SMART_SHOT",
+    "CUSTOM_COLOR_STYLE",
+    "AI_COMPOSITION",
+    "HITCHCOCK"
+  ],
+  "zoomCycleClickData": [
+    {
+      "modeName": "PORTRAIT",
+      "ZoomCycleClickData": [
+        {
+          "clickQuickZoom": 1,
+          "cycleZoomArray": [
+            1.5
+          ]
+        }
+      ],
+      "ExtensionLensZoomCycleData": [
+        {
+          "clickQuickZoom": 1,
+          "cycleZoomArray": [
+            1.5
+          ]
+        },
+        {
+          "clickQuickZoom": 2,
+          "cycleZoomArray": [
+            2
+          ]
+        },
+        {
+          "clickQuickZoom": 5,
+          "cycleZoomArray": [
+            5
+          ]
+        }
+      ]
+    },
+    {
+      "modeName": "APERTURE",
+      "ZoomCycleClickData": [
+        {
+          "clickQuickZoom": 1,
+          "cycleZoomArray": [
+            1.5
+          ]
+        }
+      ]
+    },
+    {
+      "modeName": "DEFAULT",
+      "ZoomCycleClickData": [
+        {
+          "clickQuickZoom": 1,
+          "cycleZoomArray": [
+            1.5
+          ]
+        },
+        {
+          "clickQuickZoom": 5,
+          "cycleZoomArray": [
+            10
+          ]
+        },
+        {
+          "clickQuickZoom": 10,
+          "cycleZoomArray": [
+            15,
+            20,
+            30
+          ]
+        }
+      ]
+    }
+  ],
+  "metadata": {
+    "isSupportedHeifFormatSwitchGuide": true,
+    "isBannerShowNextDelayed": true,
+    "photoBrowserDisabled": false,
+    "isVideoThreeLevelsStabilization": true,
+    "isSupportedRealTimeFilterFunction": false,
+    "isSupportedSuperMacroTelephoto": true,
+    "isSupportHDRVividFunction": true,
+    "isSupportedXmageFunction": true,
+    "isSupportedFrontZoomSlide": true,
+    "isSupportedHighQualityPhotoFunction": true,
+    "highQualityPhotoFuncDefaultValue": false,
+    "isSupportedWatermarkFunction": true,
+    "isSupportedLivePhotoFunction": false,
+    "livePhotoFuncDefaultValue": false,
+    "isSupportedAugmentedStabilizationFunction": true,
+    "isSupportedNightVideoBeautyFunction": true,
+    "isSupportedLrSwipeFunction": true,
+    "burstMaxNum": 100,
+    "isSupportedTimingWaterMark": true,
+    "isSupportedVideoWaterMark": true,
+    "isSupportedLongExposureSuggestion": true,
+    "isSupportedOverHotHidePip": true,
+    "isSupportedHeifPhotoFormat": false,
+    "isHeifFormatFuncDefaultValue": false,
+    "isSupportedStabilizationWithHDRVivid": true,
+    "supportedXmageStylesNum": 4,
+    "superSlowMoFrameRate": 240,
+    "ringLightConfigBrightness": 0.34,
+    "isSupportedDepthFusion": true,
+    "superMacroLivePhotoFuncDefaultValue": false,
+    "is60fpsDefaultCloseEfficientVideo": true,
+    "is60fpsSupportHdrVivid": true,
+    "isSupportedNightFrontZoom": true,
+    "isSupportGlobalExposure": true,
+    "isSupportedDynamicFramerate": false,
+    "isSupportedAigcFunction": true,
+    "isSupportedCustomColorStyle": true,
+    "isSupportedConstellationDraw": true,
+    "isSupportedAIComposition": true,
+    "isSupportedHighColorSpace": true,
+    "isSupportedFestivalWatermark": true,
+    "isSupportedLogStyle": true,
+    "isSupportedClassicXmageFunction": true,
+    "isSupportedScanCode": true,
+    "isSupportedNightSubMode": true,
+    "isSupportPortraitBeautyPro": true,
+    "isSupportEnableStableQuality": true,
+    "isStitchingOnlySupportHeif": false,
+    "isSupportsAntiShakeSnapshot": true,
+    "isSupportMovieFile": false,
+    "isObtainStabilizationSupportFromCameraProfiles": true,
+    "isSupportedStabilization": true,
+    "isPickerSupportedPortrait": true,
+    "isSupportedHDRBrightness": false,
+    "isSupportMergedCustomColorStyle": true,
+    "customFilterVersion": 400,
+    "limitTimeWatermarkDuration": "2025/09/08 00:00-2025/09/24 00:00",
+    "isSupportedUltraPhotoFunction": true,
+    "highUltraPhotoFuncDefaultValue": true,
+    "isSupportStageVideo": false,
+    "isSupportedCycleClickZoom": true,
+    "isSupportedRightSwipeRecordSwapSurface": true,
+    "isSupportedNewXmage": true,
+    "isSupportLiveAndAudioControlAndRightSwipeRecord": true,
+    "AICompositionVersion": 3,
+    "isSmartRotateSwingOpen": true,
+    "isSmartRotateOpen": false,
+    "isFaceDirectionOpen": false,
+    "swingEnable": true,
+    "smartPosition": 255,
+    "isSupportedNaturalBeauty": true,
+    "isSupportedCloudRomDownload": true,
+    "isSupportedHorizontalPose": true,
+    "isSupportedPoseImport": true,
+    "isSupportedThirdPartyDownload": true,
+    "timeLapseVideoVersion": 2,
+    "isSupportedNewFocusMode": true,
+    "isSupportedRawSmoothZoom": true,
+    "isSupportedProMaxRaw": true,
+    "isSupportedPreLoadKit": true,
+    "isSupportedBackPortraitLivePhotoFunction": false,
+    "isSupportExHandleConnect": false,
+    "isSupportedStarBurst": true,
+    "isSupportedProfessionLive": true,
+    "isSupportedThreeLayerZoomArch": true,
+    "beautyProDefaultValue": [
+      1,
+      3,
+      0,
+      2,
+      2,
+      2,
+      2,
+      3,
+      0
+    ],
+    "isSupportedStitchingLongScroll": true,
+    "isHide60fps": false,
+    "isNotSupportedEfficientVideoFunction": true,
+    "isSupportedProRaw": true,
+    "isSupportedHighResolutionRaw": true
+  },
+  "customColorStyleSupportedMode": [
+    "PHOTO",
+    "PORTRAIT"
+  ],
+  "treasureBoxOrder": [
+    65,
+    27,
+    100,
+    57,
+    51,
+    78,
+    13,
+    80,
+    72,
+    89,
+    90,
+    55,
+    12,
+    82,
+    7,
+    47,
+    9,
+    10,
+    50,
+    62,
+    59,
+    15,
+    44,
+    43,
+    14,
+    56,
+    24,
+    19,
+    83
+  ]
+}

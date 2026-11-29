@@ -1,0 +1,396 @@
+/*
+ * dijun DRM composer VDI —— 真实系统调用实现 + 三路诊断。
+ *
+ * 诊断行格式保持 "dijun vdi: " 前缀，文件主通道带 per-boot O_TRUNC 轮转与 256 KiB 上限。
+ */
+#define _GNU_SOURCE
+#include "dijun_sys.h"
+
+#include <errno.h>
+#include <fcntl.h>
+#include <poll.h>
+#include <pthread.h>
+#include <stdarg.h>
+#include <stdio.h>
+#include <string.h>
+#include <sys/eventfd.h>
+#include <sys/ioctl.h>
+#include <sys/mman.h>
+#include <sys/socket.h>
+#include <sys/stat.h>
+#include <linux/netlink.h>
+#include <time.h>
+#include <unistd.h>
+
+#define DIJUN_KMSG_PATH "/dev/kmsg"
+
+#ifndef DIJUN_LOG_PRIMARY
+#define DIJUN_LOG_PRIMARY "/data/local/tmp/dijun-vdi.log"
+#endif
+#ifndef DIJUN_LOG_FALLBACK
+#define DIJUN_LOG_FALLBACK "/data/vendor/display/dijun-vdi.log"
+#endif
+#ifndef DIJUN_LOG_CAP_BYTES
+#define DIJUN_LOG_CAP_BYTES (256ull * 1024ull)
+#endif
+#ifndef DIJUN_LOG_MARKER_RESERVE
+#define DIJUN_LOG_MARKER_RESERVE 128
+#endif
+
+#define DIJUN_LOG_RECORD_MAX 768
+
+static pthread_mutex_t g_log_lock = PTHREAD_MUTEX_INITIALIZER;
+static int g_kmsg_fd = -1;
+static int g_kmsg_tried;
+
+static int g_log_fd = -1;
+static int g_log_tried;
+static int g_log_capped;
+static int g_log_primary_errno;
+static int g_log_fallback_errno;
+static const char *g_log_path;
+static int g_log_is_fallback;
+static unsigned long long g_log_bytes;
+static unsigned long long g_log_existing_bytes;
+static unsigned long long g_log_truncated_bytes;
+
+static void kmsg_lazy_open(void)
+{
+	if (g_kmsg_tried)
+		return;
+	g_kmsg_tried = 1;
+	g_kmsg_fd = open(DIJUN_KMSG_PATH, O_WRONLY | O_CLOEXEC);
+}
+
+int dijun_sys_open(const char *path, int flags)
+{
+	return open(path, flags | O_CLOEXEC);
+}
+
+int dijun_sys_open_create(const char *path, int flags, unsigned int mode)
+{
+	return open(path, flags | O_CLOEXEC, (mode_t)mode);
+}
+
+int dijun_sys_open_ro(const char *path)
+{
+	return open(path, O_RDONLY | O_CLOEXEC);
+}
+
+int dijun_sys_close(int fd)
+{
+	return close(fd);
+}
+
+int dijun_sys_ioctl(int fd, unsigned long request, void *arg)
+{
+	return ioctl(fd, request, arg);
+}
+
+void *dijun_sys_mmap(void *addr, size_t length, int prot, int flags, int fd, long offset)
+{
+	return mmap(addr, length, prot, flags, fd, (off_t)offset);
+}
+
+int dijun_sys_munmap(void *addr, size_t length)
+{
+	return munmap(addr, length);
+}
+
+long dijun_sys_read(int fd, char *buf, size_t length)
+{
+	return read(fd, buf, length);
+}
+
+long dijun_sys_write(int fd, const char *buf, size_t length)
+{
+	return write(fd, buf, length);
+}
+
+int dijun_sys_poll(struct pollfd *fds, unsigned long nfds, int timeout_ms)
+{
+	return poll(fds, (nfds_t)nfds, timeout_ms);
+}
+
+int dijun_sys_eventfd(unsigned int initval, int flags)
+{
+	return eventfd(initval, flags);
+}
+
+int dijun_sys_netlink_open(void)
+{
+	struct sockaddr_nl nl;
+	int rcvbuf = 256 * 1024;
+	int fd;
+
+	fd = socket(AF_NETLINK, SOCK_DGRAM | SOCK_NONBLOCK | SOCK_CLOEXEC,
+		NETLINK_KOBJECT_UEVENT);
+	if (fd < 0)
+		return -1;
+	(void)setsockopt(fd, SOL_SOCKET, SO_RCVBUFFORCE, &rcvbuf, sizeof(rcvbuf));
+	(void)setsockopt(fd, SOL_SOCKET, SO_RCVBUF, &rcvbuf, sizeof(rcvbuf));
+	memset(&nl, 0, sizeof(nl));
+	nl.nl_family = AF_NETLINK;
+	nl.nl_pid = 0;
+	nl.nl_groups = 1u;
+	if (bind(fd, (const struct sockaddr *)&nl, sizeof(nl)) != 0) {
+		(void)close(fd);
+		return -1;
+	}
+	return fd;
+}
+
+int dijun_sys_access(const char *path, int mode)
+{
+	return access(path, mode);
+}
+
+int dijun_sys_file_age_ms(int fd, uint64_t *out_age_ms)
+{
+	struct stat st;
+	struct timespec now;
+	int64_t sec_diff;
+	int64_t nsec_diff;
+	int64_t total_ms;
+
+	if (fd < 0 || out_age_ms == NULL)
+		return -EINVAL;
+	if (fstat(fd, &st) != 0)
+		return -errno;
+	if (clock_gettime(CLOCK_REALTIME, &now) != 0)
+		return -errno;
+	sec_diff = (int64_t)now.tv_sec - (int64_t)st.st_mtim.tv_sec;
+	nsec_diff = (int64_t)now.tv_nsec - (int64_t)st.st_mtim.tv_nsec;
+	if (sec_diff < 0 || (sec_diff == 0 && nsec_diff < 0)) {
+		*out_age_ms = 0ull;
+		return 0;
+	}
+	total_ms = sec_diff * 1000ll + nsec_diff / 1000000ll;
+	*out_age_ms = total_ms > 0 ? (uint64_t)total_ms : 0ull;
+	return 0;
+}
+
+int dijun_sys_dup_cloexec(int fd)
+{
+	if (fd < 0) {
+		errno = EBADF;
+		return -1;
+	}
+	return fcntl(fd, F_DUPFD_CLOEXEC, 0);
+}
+
+int dijun_sys_now_ms(void)
+{
+	struct timespec ts;
+
+	if (clock_gettime(CLOCK_MONOTONIC, &ts) != 0)
+		return 0;
+	return (int)(ts.tv_sec * 1000 + ts.tv_nsec / 1000000);
+}
+
+uint64_t dijun_sys_now_ns(void)
+{
+	struct timespec ts;
+
+	if (clock_gettime(CLOCK_MONOTONIC, &ts) != 0)
+		return 0;
+	return (uint64_t)ts.tv_sec * 1000000000ull + (uint64_t)ts.tv_nsec;
+}
+
+int dijun_sys_getpid(void)
+{
+	return (int)getpid();
+}
+
+int dijun_sys_getuid(void)
+{
+	return (int)getuid();
+}
+
+const char *dijun_sys_log_primary_path(void)
+{
+	return DIJUN_LOG_PRIMARY;
+}
+
+const char *dijun_sys_log_fallback_path(void)
+{
+	return DIJUN_LOG_FALLBACK;
+}
+
+unsigned long long dijun_sys_log_cap_bytes(void)
+{
+	return DIJUN_LOG_CAP_BYTES;
+}
+
+int dijun_sys_log_fd(void)
+{
+	return g_log_fd;
+}
+
+const char *dijun_sys_log_path(void)
+{
+	return g_log_path;
+}
+
+unsigned long long dijun_sys_log_bytes_written(void)
+{
+	return g_log_bytes;
+}
+
+unsigned long long dijun_sys_log_existing_bytes(void)
+{
+	return g_log_existing_bytes;
+}
+
+unsigned long long dijun_sys_log_truncated_bytes(void)
+{
+	return g_log_truncated_bytes;
+}
+
+int dijun_sys_log_capped(void)
+{
+	return g_log_capped;
+}
+
+static void kmsg_stderr_write(const char *line)
+{
+	size_t length;
+
+	if (line == NULL)
+		return;
+	length = strlen(line);
+	kmsg_lazy_open();
+	if (g_kmsg_fd >= 0) {
+		char buffer[512];
+		int n = snprintf(buffer, sizeof(buffer), "dijun vdi: %s\n", line);
+
+		if (n > 0) {
+			if (n >= (int)sizeof(buffer))
+				n = (int)sizeof(buffer) - 1;
+			(void)dijun_sys_write(g_kmsg_fd, buffer, (size_t)n);
+		}
+	}
+	(void)fprintf(stderr, "dijun vdi: %s\n", line);
+	(void)length;
+}
+
+static int log_open_path(const char *path, int *err_out)
+{
+	int fd = open(path, O_WRONLY | O_CREAT | O_APPEND | O_TRUNC | O_CLOEXEC, 0644);
+	unsigned long long previous = 0;
+
+	if (fd < 0) {
+		*err_out = errno;
+		return -1;
+	}
+	{
+		struct stat st;
+
+		if (fstat(fd, &st) == 0 && S_ISREG(st.st_mode) && st.st_size > 0)
+			previous = (unsigned long long)st.st_size;
+	}
+	if (ftruncate(fd, 0) != 0)
+		previous = 0;
+	g_log_truncated_bytes = previous;
+	return fd;
+}
+
+static void log_file_append(const char *payload);
+
+static void log_file_open(void)
+{
+	char note[512];
+	int fd;
+
+	if (g_log_tried)
+		return;
+	g_log_tried = 1;
+
+	fd = log_open_path(DIJUN_LOG_PRIMARY, &g_log_primary_errno);
+	if (fd >= 0) {
+		g_log_path = DIJUN_LOG_PRIMARY;
+	} else {
+		fd = log_open_path(DIJUN_LOG_FALLBACK, &g_log_fallback_errno);
+		if (fd >= 0) {
+			g_log_path = DIJUN_LOG_FALLBACK;
+			g_log_is_fallback = 1;
+		}
+	}
+	if (fd < 0) {
+		(void)snprintf(note, sizeof(note),
+			"file-channel unavailable primary=%s errno=%d fallback=%s errno=%d note=keep-kmsg-stderr",
+			DIJUN_LOG_PRIMARY, g_log_primary_errno, DIJUN_LOG_FALLBACK,
+			g_log_fallback_errno);
+		kmsg_stderr_write(note);
+		return;
+	}
+
+	g_log_fd = fd;
+	g_log_bytes = 0;
+	g_log_existing_bytes = g_log_truncated_bytes;
+	if (g_log_is_fallback) {
+		(void)snprintf(note, sizeof(note),
+			"channel=file primary=%s errno=%d note=using-fallback",
+			DIJUN_LOG_PRIMARY, g_log_primary_errno);
+		log_file_append(note);
+	}
+	(void)snprintf(note, sizeof(note),
+		"channel=file open=%s path=%s cap=%llu mode=0644 rotate=per-boot"
+		" note=truncated-%llu-bytes base=%llu",
+		g_log_is_fallback ? "fallback" : "primary",
+		g_log_path, (unsigned long long)DIJUN_LOG_CAP_BYTES,
+		g_log_truncated_bytes, g_log_bytes);
+	log_file_append(note);
+}
+
+static void log_file_append(const char *payload)
+{
+	char record[DIJUN_LOG_RECORD_MAX];
+	char marker[DIJUN_LOG_MARKER_RESERVE + 64];
+	int n;
+
+	if (g_log_fd < 0 || g_log_capped || payload == NULL)
+		return;
+	n = snprintf(record, sizeof(record), "dijun vdi: mono_ms=%d pid=%d uid=%d %s\n",
+		dijun_sys_now_ms(), dijun_sys_getpid(), dijun_sys_getuid(), payload);
+	if (n <= 0)
+		return;
+	if (n >= (int)sizeof(record))
+		n = (int)sizeof(record) - 1;
+	if (g_log_bytes + (unsigned long long)n + DIJUN_LOG_MARKER_RESERVE >
+		DIJUN_LOG_CAP_BYTES) {
+		if (g_log_bytes + DIJUN_LOG_MARKER_RESERVE <= DIJUN_LOG_CAP_BYTES) {
+			int m = snprintf(marker, sizeof(marker),
+				"dijun vdi: mono_ms=%d pid=%d uid=%d capped=1 cap=%llu written=%llu\n",
+				dijun_sys_now_ms(), dijun_sys_getpid(), dijun_sys_getuid(),
+				DIJUN_LOG_CAP_BYTES, g_log_bytes);
+
+			if (m > 0) {
+				ssize_t written = write(g_log_fd, marker,
+					(size_t)(m < (int)sizeof(marker) ? m : (int)sizeof(marker) - 1));
+
+				if (written > 0)
+					g_log_bytes += (unsigned long long)written;
+			}
+		}
+		g_log_capped = 1;
+		return;
+	}
+	{
+		ssize_t written = write(g_log_fd, record, (size_t)n);
+
+		if (written > 0)
+			g_log_bytes += (unsigned long long)written;
+	}
+}
+
+void dijun_sys_log(const char *line)
+{
+	if (line == NULL)
+		return;
+	pthread_mutex_lock(&g_log_lock);
+	log_file_open();
+	log_file_append(line);
+	kmsg_stderr_write(line);
+	pthread_mutex_unlock(&g_log_lock);
+}

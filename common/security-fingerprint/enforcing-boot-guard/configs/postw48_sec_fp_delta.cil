@@ -1,0 +1,118 @@
+;; ============================================================================
+;; Post-Wave 4.8 Topic 2 R2 SELinux Minimal Enforcing Delta
+;; Base: merges postw48_sec_fp_delta.cil (W44 FP + Boot Guard + Sovereign)
+;;       + live-2a Enforcing=1 31-rule gap closure (05_enforcing_avc_audit.json)
+;;       + real SceneBoard (u:r:system_basic_hap:s0 / comm=ohos.sceneboard) proc read
+;;
+;; Hard Invariants (verified via secilc35 + libsepol):
+;;   - new_domains == 0
+;;   - handle_unknown == deny
+;;   - Normal neverallow: 379 -> 379 (+0)
+;;   - Developer neverallow: 653 -> 653 (+0)
+;;   - All 2 neverallow-constrained P2 items converged to minimal dontaudit:
+;;       * appspawn_40 vendor_file_40 dir:mounton (system.cil:380 / system_developer.cil:703)
+;;       * riladapter_host_40 data_local_tmp_40 dir:search (public_common.cil:5927 / domain.te:105)
+;; ============================================================================
+
+;; [W44-FP-MFP] mfp-daemon -> Sidecar property_service connectto
+(allow dijun_sidecar_fp dijun_sidecar_init (unix_stream_socket (connectto)))
+
+;; [PostW48-Enforcing-Guard] Read-only /proc inspection of core vital signs
+;; (riladapter_host_40, render_service_40, dijun_sidecar_init already present in W48 base)
+(allow dijun_selinux_probe foundation_40 (dir (search getattr open read)))
+(allow dijun_selinux_probe foundation_40 (file (getattr open read)))
+(allow dijun_selinux_probe foundation_40 (lnk_file (read getattr)))
+(allow dijun_selinux_probe foundation_40 (process (getattr)))
+
+(allow dijun_selinux_probe composer_host_40 (dir (search getattr open read)))
+(allow dijun_selinux_probe composer_host_40 (file (getattr open read)))
+(allow dijun_selinux_probe composer_host_40 (lnk_file (read getattr)))
+(allow dijun_selinux_probe composer_host_40 (process (getattr)))
+
+(allow dijun_selinux_probe useriam_40 (dir (search getattr open read)))
+(allow dijun_selinux_probe useriam_40 (file (getattr open read)))
+(allow dijun_selinux_probe useriam_40 (lnk_file (read getattr)))
+(allow dijun_selinux_probe useriam_40 (process (getattr)))
+
+(allow dijun_selinux_probe user_auth_host_40 (dir (search getattr open read)))
+(allow dijun_selinux_probe user_auth_host_40 (file (getattr open read)))
+(allow dijun_selinux_probe user_auth_host_40 (lnk_file (read getattr)))
+(allow dijun_selinux_probe user_auth_host_40 (process (getattr)))
+
+(allow dijun_selinux_probe sceneboard_hap_40 (dir (search getattr open read)))
+(allow dijun_selinux_probe sceneboard_hap_40 (file (getattr open read)))
+(allow dijun_selinux_probe sceneboard_hap_40 (lnk_file (read getattr)))
+(allow dijun_selinux_probe sceneboard_hap_40 (process (getattr)))
+
+;; [PostW48-R2-SceneBoard] Real SceneBoard (comm=ohos.sceneboard) runs in u:r:system_basic_hap:s0
+(allow dijun_selinux_probe system_basic_hap_40 (dir (search getattr open read)))
+(allow dijun_selinux_probe system_basic_hap_40 (file (getattr open read)))
+(allow dijun_selinux_probe system_basic_hap_40 (lnk_file (read getattr)))
+(allow dijun_selinux_probe system_basic_hap_40 (process (getattr)))
+
+;; [PostW48-Enforcing-Guard] Emergency .force_permissive stat & OLED BRI=0 rescue write
+(allow dijun_selinux_probe data_local_tmp_40 (dir (search getattr)))
+(allow dijun_selinux_probe data_local_tmp_40 (file (getattr)))
+(allow dijun_selinux_probe sysfs_backlight_40 (dir (search getattr open read)))
+(allow dijun_selinux_probe sysfs_backlight_40 (file (getattr open read write)))
+(allow dijun_selinux_probe sysfs_led_40 (dir (search getattr open read)))
+(allow dijun_selinux_probe sysfs_led_40 (file (getattr open read write)))
+(allow dijun_selinux_probe sysfs_leds_40 (dir (search getattr open read)))
+(allow dijun_selinux_probe sysfs_leds_40 (file (getattr open read write)))
+
+;; [PostW48-Sovereign] Ensure dijun_sovereign_daemon manages /data/vendor/dijun/fp_mode.conf
+(allow dijun_sovereign_daemon data_vendor_40 (dir (search getattr open read write add_name remove_name)))
+(allow dijun_sovereign_daemon data_vendor_40 (file (create open read write getattr setattr rename unlink)))
+
+;; ============================================================================
+;; [PostW48-R2-P0-A] Live-2A Enforcing=1 31-Rule Precise Gap Closure
+;; ============================================================================
+
+;; [R2-HDCD] Wired USB functionfs (/dev/usb-ffs/hdc/ep*) & Wireless TCP (:8710) transport
+;; Matches upstream system_developer.cil transport subset without violating domain.te:292
+;; (sh_exec execute remains developer_policy-only to keep Normal policy.31 neverallow delta == 0).
+(allow hdcd_40 dev_usb_ffs_40 (dir (open read search)))
+(allow hdcd_40 functionfs_40 (dir (search)))
+(allow hdcd_40 functionfs_40 (file (open read write)))
+(allow hdcd_40 self (tcp_socket (accept bind connect create getattr getopt ioctl listen name_connect read setopt shutdown write)))
+(allow hdcd_40 port_40 (tcp_socket (name_bind name_connect)))
+(allow hdcd_40 node_40 (tcp_socket (node_bind)))
+
+;; [R2-PD-JEITA] dijun_pd_jeita_guard self /proc, /proc/uptime, /proc/net/tcp, sysfs_net, /data/local(/tmp)
+(allow dijun_pd_jeita_guard self (dir (getattr open read search)))
+(allow dijun_pd_jeita_guard self (lnk_file (getattr read)))
+(allow dijun_pd_jeita_guard proc_uptime_file_40 (file (getattr open read)))
+(allow dijun_pd_jeita_guard proc_net_tcp_udp_40 (file (getattr open read)))
+(allow dijun_pd_jeita_guard sysfs_net_40 (dir (getattr open read search)))
+(allow dijun_pd_jeita_guard sysfs_net_40 (file (getattr open read)))
+(allow dijun_pd_jeita_guard data_local_40 (dir (search)))
+(allow dijun_pd_jeita_guard data_local_tmp_40 (dir (search)))
+
+;; [R2-USB-UDC] dijun_usb_udc_guard /proc/uptime
+(allow dijun_usb_udc_guard proc_uptime_file_40 (file (getattr open read)))
+
+;; [R2-TYPEC-AUDIO] dijun_typec_audio_router /data/local(/tmp) traversal
+(allow dijun_typec_audio_router data_local_40 (dir (search)))
+(allow dijun_typec_audio_router data_local_tmp_40 (dir (search)))
+
+;; [R2-XRING-PERF] dijun_xring_perf_daemon /dev/input/event* & /data/local traversal
+(allow dijun_xring_perf_daemon dev_input_file_40 (chr_file (getattr ioctl open read)))
+(allow dijun_xring_perf_daemon data_local_40 (dir (search)))
+
+;; [R2-SIDECAR-FP] dijun_sidecar_fp /dev/socket/dijun/fp.v1 lifecycle, sec_bridge state & netlink kmod request
+(allow dijun_sidecar_fp dijun_sidecar_socket (dir (add_name getattr open read remove_name search write)))
+(allow dijun_sidecar_fp dijun_sidecar_socket (sock_file (create getattr open read setattr unlink write)))
+(allow dijun_sidecar_fp dijun_sec_state_file (dir (getattr open read search)))
+(allow dijun_sidecar_fp dijun_sec_state_file (file (append getattr open read write)))
+(allow dijun_sidecar_fp kernel_40 (system (module_request)))
+
+;; [R2-MEDIA-DFX] media_service (OS_DfxWatchdog) /dev/kmsg write (verified neverallow-clean)
+(allow media_service_40 dev_kmsg_file_40 (chr_file (write)))
+
+;; [R2-NEVERALLOW-CONVERGED] Minimal dontaudit for the 2 P2 permissive=1 rules blocked by upstream neverallow:
+;;   1) appspawn -> vendor_file dir:mounton violates system.cil:380 & system_developer.cil:703
+;;      (legacy 32-bit /vendor/lib sandbox mount probe by com.huawei.hmos.hsdr; non-blocking on 64-bit-only dijun)
+;;   2) riladapter_host -> data_local_tmp dir:search violates public_common.cil:5927 & domain.te:105
+;;      (production RIL uses /dev/socket/dijun/ril.v1 via dijun_sidecar_socket; /data/local/tmp probe is denied & silenced)
+(dontaudit appspawn_40 vendor_file_40 (dir (mounton)))
+(dontaudit riladapter_host_40 data_local_tmp_40 (dir (search)))

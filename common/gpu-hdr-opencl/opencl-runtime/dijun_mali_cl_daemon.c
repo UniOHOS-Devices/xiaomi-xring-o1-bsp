@@ -1,0 +1,2069 @@
+/*
+ * Bionic Sidecar Mali OpenCL RPC Daemon (dijun_mali_cl_daemon).
+ *
+ * Runs inside the Android Bionic Sidecar namespace on XRING O1 (Immortalis-G925 MC16),
+ * dynamically loads OS4 vendor /mnt/mali_drv/lib64/egl/libGLES_mali.so (or
+ * /vendor/lib64/egl/libGLES_mali.so), and serves OHOS musl clients over AF_UNIX
+ * stream sockets with SCM_RIGHTS zero-copy DMA-BUF / shared-memory fd passing.
+ *
+ * Hard gates:
+ *   - Zero abort / assert / exit / _exit / terminate / fchmod / fchmodat calls.
+ *   - Full PAC+BTI (-mbranch-protection=standard), thread-safe handle table,
+ *     and per-session automatic resource reaper on client disconnect.
+ */
+
+#define _GNU_SOURCE
+#include <dlfcn.h>
+#include <errno.h>
+#include <fcntl.h>
+#include <linux/dma-buf.h>
+#include <linux/dma-heap.h>
+#include <poll.h>
+#include <pthread.h>
+#include <signal.h>
+#include <stddef.h>
+#include <stdint.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <sys/ioctl.h>
+#include <sys/mman.h>
+#include <sys/socket.h>
+#include <sys/stat.h>
+#include <sys/syscall.h>
+#include <sys/un.h>
+#include <unistd.h>
+
+#include "mali_cl_rpc_wire.h"
+
+#ifndef MFD_CLOEXEC
+#define MFD_CLOEXEC 0x0001U
+#endif
+
+static int mcl_create_memfd(const char *name)
+{
+#ifdef __NR_memfd_create
+    return (int)syscall(__NR_memfd_create, name, (unsigned int)MFD_CLOEXEC);
+#else
+    (void)name;
+    return -1;
+#endif
+}
+
+/* Function pointer table resolved via dlsym from OS4 libGLES_mali.so */
+#define MCL_PRELOAD_MAX 6
+#define MCL_DAEMON_TAG "hw-w38-mali-cl-daemon-r2-20261124"
+
+struct mali_cl_dispatch {
+    void *dl_handle;
+    void *preload_handles[MCL_PRELOAD_MAX];
+    size_t preload_count;
+    int   dma_heap_fd;
+    int   hw_ready;
+    uint32_t platform_count;
+    uint32_t compute_units;
+    char  device_name[64];
+
+    cl_int (*clGetPlatformIDs)(cl_uint, cl_platform_id *, cl_uint *);
+    cl_int (*clGetPlatformInfo)(cl_platform_id, cl_platform_info, size_t, void *, size_t *);
+    cl_int (*clGetDeviceIDs)(cl_platform_id, cl_device_type, cl_uint, cl_device_id *, cl_uint *);
+    cl_int (*clGetDeviceInfo)(cl_device_id, cl_device_info, size_t, void *, size_t *);
+    cl_int (*clRetainDevice)(cl_device_id);
+    cl_int (*clReleaseDevice)(cl_device_id);
+
+    cl_context (*clCreateContext)(const cl_context_properties *, cl_uint, const cl_device_id *,
+                                  void (*)(const char *, const void *, size_t, void *), void *, cl_int *);
+    cl_context (*clCreateContextFromType)(const cl_context_properties *, cl_device_type,
+                                          void (*)(const char *, const void *, size_t, void *), void *, cl_int *);
+    cl_int (*clRetainContext)(cl_context);
+    cl_int (*clReleaseContext)(cl_context);
+    cl_int (*clGetContextInfo)(cl_context, cl_context_info, size_t, void *, size_t *);
+
+    cl_command_queue (*clCreateCommandQueue)(cl_context, cl_device_id, cl_command_queue_properties, cl_int *);
+    cl_command_queue (*clCreateCommandQueueWithProperties)(cl_context, cl_device_id, const cl_queue_properties *, cl_int *);
+    cl_int (*clRetainCommandQueue)(cl_command_queue);
+    cl_int (*clReleaseCommandQueue)(cl_command_queue);
+    cl_int (*clGetCommandQueueInfo)(cl_command_queue, cl_command_queue_info, size_t, void *, size_t *);
+    cl_int (*clFlush)(cl_command_queue);
+    cl_int (*clFinish)(cl_command_queue);
+
+    cl_mem (*clCreateBuffer)(cl_context, cl_mem_flags, size_t, void *, cl_int *);
+    cl_mem (*clImportMemoryARM)(cl_context, cl_mem_flags, const cl_import_properties_arm *, void *, size_t, cl_int *);
+    cl_mem (*clCreateImage)(cl_context, cl_mem_flags, const void *, const void *, void *, cl_int *);
+    cl_mem (*clCreateImage2D)(cl_context, cl_mem_flags, const void *, size_t, size_t, size_t, void *, cl_int *);
+    cl_mem (*clCreateImage3D)(cl_context, cl_mem_flags, const void *, size_t, size_t, size_t, size_t, size_t, void *, cl_int *);
+    cl_int (*clRetainMemObject)(cl_mem);
+    cl_int (*clReleaseMemObject)(cl_mem);
+    cl_int (*clGetImageInfo)(cl_mem, cl_image_info, size_t, void *, size_t *);
+
+    cl_int (*clEnqueueReadBuffer)(cl_command_queue, cl_mem, cl_bool, size_t, size_t, void *, cl_uint, const cl_event *, cl_event *);
+    cl_int (*clEnqueueWriteBuffer)(cl_command_queue, cl_mem, cl_bool, size_t, size_t, const void *, cl_uint, const cl_event *, cl_event *);
+    cl_int (*clEnqueueReadImage)(cl_command_queue, cl_mem, cl_bool, const size_t *, const size_t *, size_t, size_t, void *, cl_uint, const cl_event *, cl_event *);
+    cl_int (*clEnqueueWriteImage)(cl_command_queue, cl_mem, cl_bool, const size_t *, const size_t *, size_t, size_t, const void *, cl_uint, const cl_event *, cl_event *);
+    cl_int (*clEnqueueCopyImage)(cl_command_queue, cl_mem, cl_mem, const size_t *, const size_t *, const size_t *, cl_uint, const cl_event *, cl_event *);
+    cl_int (*clEnqueueCopyBufferToImage)(cl_command_queue, cl_mem, cl_mem, size_t, const size_t *, const size_t *, cl_uint, const cl_event *, cl_event *);
+    cl_int (*clEnqueueCopyImageToBuffer)(cl_command_queue, cl_mem, cl_mem, const size_t *, const size_t *, size_t, cl_uint, const cl_event *, cl_event *);
+    cl_int (*clEnqueueFillImage)(cl_command_queue, cl_mem, const void *, const size_t *, const size_t *, cl_uint, const cl_event *, cl_event *);
+
+    cl_program (*clCreateProgramWithSource)(cl_context, cl_uint, const char **, const size_t *, cl_int *);
+    cl_program (*clCreateProgramWithBinary)(cl_context, cl_uint, const cl_device_id *, const size_t *, const unsigned char **, cl_int *, cl_int *);
+    cl_int (*clRetainProgram)(cl_program);
+    cl_int (*clReleaseProgram)(cl_program);
+    cl_int (*clBuildProgram)(cl_program, cl_uint, const cl_device_id *, const char *, void (*)(cl_program, void *), void *);
+    cl_int (*clGetProgramInfo)(cl_program, cl_program_info, size_t, void *, size_t *);
+    cl_int (*clGetProgramBuildInfo)(cl_program, cl_device_id, cl_program_build_info, size_t, void *, size_t *);
+
+    cl_kernel (*clCreateKernel)(cl_program, const char *, cl_int *);
+    cl_int (*clRetainKernel)(cl_kernel);
+    cl_int (*clReleaseKernel)(cl_kernel);
+    cl_int (*clSetKernelArg)(cl_kernel, cl_uint, size_t, const void *);
+    cl_int (*clGetKernelWorkGroupInfo)(cl_kernel, cl_device_id, cl_kernel_work_group_info, size_t, void *, size_t *);
+    cl_int (*clEnqueueNDRangeKernel)(cl_command_queue, cl_kernel, cl_uint, const size_t *, const size_t *, const size_t *, cl_uint, const cl_event *, cl_event *);
+
+    cl_int (*clWaitForEvents)(cl_uint, const cl_event *);
+    cl_int (*clRetainEvent)(cl_event);
+    cl_int (*clReleaseEvent)(cl_event);
+    cl_int (*clGetEventInfo)(cl_event, cl_event_info, size_t, void *, size_t *);
+    cl_int (*clGetEventProfilingInfo)(cl_event, cl_profiling_info, size_t, void *, size_t *);
+    void  *(*clGetExtensionFunctionAddress)(const char *);
+};
+
+#define MCL_MAX_HANDLES 2048
+
+struct mcl_srv_slot {
+    uint32_t kind;
+    uint32_t gen;
+    uint32_t session_id; /* 0 = global persistent (platform/device) */
+    uint32_t refcount;
+    void    *real_ptr;
+    /* Extra backing state for MCL_HT_MEM */
+    int      shm_fd;
+    int      is_zero_copy_dmabuf;
+    void    *shm_ptr;
+    size_t   shm_map_len;
+    size_t   buf_size;
+};
+
+static struct mali_cl_dispatch g_cl;
+static pthread_mutex_t g_tbl_lock = PTHREAD_MUTEX_INITIALIZER;
+static struct mcl_srv_slot g_slots[MCL_MAX_HANDLES];
+static uint32_t g_next_gen = 1u;
+static int g_stop_flag = 0;
+
+static void mcl_sig_handler(int sig)
+{
+    (void)sig;
+    __atomic_store_n(&g_stop_flag, 1, __ATOMIC_RELAXED);
+}
+
+#define RESOLVE_SYM(dst, name, required) do { \
+    void *sym_p = dlsym(g_cl.dl_handle, name); \
+    if (sym_p == NULL && g_cl.clGetExtensionFunctionAddress != NULL) { \
+        sym_p = g_cl.clGetExtensionFunctionAddress(name); \
+    } \
+    if (sym_p == NULL && (required)) { \
+        fprintf(stderr, "mali_cl_daemon: missing required symbol %s\n", name); \
+        return -1; \
+    } \
+    memcpy(&(dst), &sym_p, sizeof(sym_p)); \
+} while (0)
+
+static uint64_t mcl_register_or_find_global_locked(uint32_t kind, void *real_ptr)
+{
+    if (real_ptr == NULL) {
+        return 0ull;
+    }
+    for (uint32_t i = 1u; i < MCL_MAX_HANDLES; i++) {
+        if (g_slots[i].kind == kind && g_slots[i].session_id == 0u &&
+            g_slots[i].real_ptr == real_ptr) {
+            return mcl_make_handle(kind, g_slots[i].gen, i);
+        }
+    }
+    for (uint32_t i = 1u; i < MCL_MAX_HANDLES; i++) {
+        if (g_slots[i].kind == MCL_HT_NONE) {
+            uint32_t gen = g_next_gen++;
+            if (gen == 0u || gen > 0xFFFFFFu) {
+                g_next_gen = 1u;
+                gen = 1u;
+            }
+            memset(&g_slots[i], 0, sizeof(g_slots[i]));
+            g_slots[i].kind = kind;
+            g_slots[i].gen = gen;
+            g_slots[i].session_id = 0u;
+            g_slots[i].refcount = 1u;
+            g_slots[i].real_ptr = real_ptr;
+            g_slots[i].shm_fd = -1;
+            return mcl_make_handle(kind, gen, i);
+        }
+    }
+    return 0ull;
+}
+
+static uint64_t mcl_alloc_session_handle_locked(uint32_t kind, uint32_t session_id, void *real_ptr)
+{
+    if (real_ptr == NULL) {
+        return 0ull;
+    }
+    for (uint32_t i = 1u; i < MCL_MAX_HANDLES; i++) {
+        if (g_slots[i].kind == MCL_HT_NONE) {
+            uint32_t gen = g_next_gen++;
+            if (gen == 0u || gen > 0xFFFFFFu) {
+                g_next_gen = 1u;
+                gen = 1u;
+            }
+            memset(&g_slots[i], 0, sizeof(g_slots[i]));
+            g_slots[i].kind = kind;
+            g_slots[i].gen = gen;
+            g_slots[i].session_id = session_id;
+            g_slots[i].refcount = 1u;
+            g_slots[i].real_ptr = real_ptr;
+            g_slots[i].shm_fd = -1;
+            return mcl_make_handle(kind, gen, i);
+        }
+    }
+    return 0ull;
+}
+
+static struct mcl_srv_slot *mcl_lookup_slot_locked(uint64_t h, uint32_t expected_kind)
+{
+    if (!mcl_is_tagged_handle(h, expected_kind)) {
+        return NULL;
+    }
+    uint32_t idx = mcl_handle_slot(h);
+    uint32_t gen = mcl_handle_gen(h);
+    if (idx == 0u || idx >= MCL_MAX_HANDLES) {
+        return NULL;
+    }
+    struct mcl_srv_slot *s = &g_slots[idx];
+    if (s->kind == MCL_HT_NONE || s->gen != gen) {
+        return NULL;
+    }
+    if (expected_kind != 0u && s->kind != expected_kind) {
+        return NULL;
+    }
+    return s;
+}
+
+static uint64_t mcl_find_handle_by_real_locked(uint32_t kind, uint32_t session_id, void *real_ptr)
+{
+    if (real_ptr == NULL) {
+        return 0ull;
+    }
+    for (uint32_t i = 1u; i < MCL_MAX_HANDLES; i++) {
+        if (g_slots[i].kind == kind && g_slots[i].real_ptr == real_ptr &&
+            (g_slots[i].session_id == 0u || g_slots[i].session_id == session_id)) {
+            return mcl_make_handle(kind, g_slots[i].gen, i);
+        }
+    }
+    if (kind == MCL_HT_PLATFORM || kind == MCL_HT_DEVICE) {
+        return mcl_register_or_find_global_locked(kind, real_ptr);
+    }
+    return 0ull;
+}
+
+static void mcl_destroy_slot_resources(struct mcl_srv_slot *copy)
+{
+    if (copy->real_ptr != NULL) {
+        switch (copy->kind) {
+        case MCL_HT_EVENT:
+            if (g_cl.clReleaseEvent != NULL) (void)g_cl.clReleaseEvent(copy->real_ptr);
+            break;
+        case MCL_HT_KERNEL:
+            if (g_cl.clReleaseKernel != NULL) (void)g_cl.clReleaseKernel(copy->real_ptr);
+            break;
+        case MCL_HT_PROGRAM:
+            if (g_cl.clReleaseProgram != NULL) (void)g_cl.clReleaseProgram(copy->real_ptr);
+            break;
+        case MCL_HT_MEM:
+            if (g_cl.clReleaseMemObject != NULL) (void)g_cl.clReleaseMemObject(copy->real_ptr);
+            break;
+        case MCL_HT_QUEUE:
+            if (g_cl.clReleaseCommandQueue != NULL) (void)g_cl.clReleaseCommandQueue(copy->real_ptr);
+            break;
+        case MCL_HT_CONTEXT:
+            if (g_cl.clReleaseContext != NULL) (void)g_cl.clReleaseContext(copy->real_ptr);
+            break;
+        default:
+            break;
+        }
+    }
+    if (copy->shm_ptr != NULL && copy->shm_ptr != MAP_FAILED) {
+        munmap(copy->shm_ptr, copy->shm_map_len);
+    }
+    if (copy->shm_fd >= 0) {
+        close(copy->shm_fd);
+    }
+}
+
+static void mcl_reap_session(uint32_t session_id)
+{
+    static const uint32_t destroy_order[] = {
+        MCL_HT_EVENT, MCL_HT_KERNEL, MCL_HT_PROGRAM,
+        MCL_HT_MEM, MCL_HT_QUEUE, MCL_HT_CONTEXT
+    };
+    for (size_t pass = 0; pass < sizeof(destroy_order) / sizeof(destroy_order[0]); pass++) {
+        uint32_t target_kind = destroy_order[pass];
+        for (uint32_t i = 1u; i < MCL_MAX_HANDLES; i++) {
+            struct mcl_srv_slot victim;
+            int found = 0;
+            pthread_mutex_lock(&g_tbl_lock);
+            if (g_slots[i].kind == target_kind && g_slots[i].session_id == session_id) {
+                victim = g_slots[i];
+                memset(&g_slots[i], 0, sizeof(g_slots[i]));
+                g_slots[i].shm_fd = -1;
+                found = 1;
+            }
+            pthread_mutex_unlock(&g_tbl_lock);
+            if (found) {
+                mcl_destroy_slot_resources(&victim);
+            }
+        }
+    }
+}
+
+static int mcl_load_mali_driver(const char *explicit_blob)
+{
+    memset(&g_cl, 0, sizeof(g_cl));
+    g_cl.dma_heap_fd = -1;
+    for (uint32_t i = 0u; i < MCL_MAX_HANDLES; i++) {
+        g_slots[i].shm_fd = -1;
+    }
+
+    const char *skip_dev = getenv("DIJUN_MALI_CL_SKIP_DEV_CHECK");
+    if (skip_dev == NULL || strcmp(skip_dev, "1") != 0) {
+        if (access("/dev/mali0", R_OK | W_OK) != 0) {
+            fprintf(stderr, "mali_cl_daemon: /dev/mali0 not accessible (%s)\n", strerror(errno));
+            return -1;
+        }
+    }
+
+    /*
+     * R2 Sidecar ABI guard: pin Sidecar /system/lib64 core libraries BEFORE dlopen(libGLES_mali.so)
+     * so /vendor/lib64/{libbinder.so,libc++.so,...} can never shadow /system/lib64 libs needed by
+     * /system/lib64/libbinder_ndk.so (BBinder::setTransactionCodeMap) and /system/lib64/liblog.so.
+     */
+    if (skip_dev == NULL || strcmp(skip_dev, "1") != 0) {
+        static const char *const k_sys_pin[MCL_PRELOAD_MAX] = {
+            "/system/lib64/libc++.so",
+            "/system/lib64/libbase.so",
+            "/system/lib64/libcutils.so",
+            "/system/lib64/libutils.so",
+            "/system/lib64/libbinder.so",
+            "/system/lib64/libbinder_ndk.so",
+        };
+        for (size_t pi = 0; pi < MCL_PRELOAD_MAX; pi++) {
+            if (access(k_sys_pin[pi], R_OK) == 0) {
+                void *ph = dlopen(k_sys_pin[pi], RTLD_NOW | RTLD_GLOBAL);
+                if (ph != NULL && g_cl.preload_count < MCL_PRELOAD_MAX) {
+                    g_cl.preload_handles[g_cl.preload_count++] = ph;
+                } else if (ph == NULL) {
+                    fprintf(stderr, "mali_cl_daemon: warn preload %s failed: %s\n",
+                            k_sys_pin[pi], dlerror());
+                }
+            }
+        }
+    }
+
+    const char *candidates[4];
+    size_t ncand = 0;
+    if (explicit_blob != NULL && explicit_blob[0] != '\0') {
+        candidates[ncand++] = explicit_blob;
+    }
+    const char *env_blob = getenv("DIJUN_MALI_CL_BLOB");
+    if (env_blob != NULL && env_blob[0] != '\0') {
+        candidates[ncand++] = env_blob;
+    }
+    candidates[ncand++] = "/mnt/mali_drv/lib64/egl/libGLES_mali.so";
+    candidates[ncand++] = "/vendor/lib64/egl/libGLES_mali.so";
+
+    for (size_t i = 0; i < ncand; i++) {
+        g_cl.dl_handle = dlopen(candidates[i], RTLD_NOW | RTLD_LOCAL);
+        if (g_cl.dl_handle != NULL) {
+            fprintf(stderr, "mali_cl_daemon: loaded OpenCL driver from %s (tag=%s)\n",
+                    candidates[i], MCL_DAEMON_TAG);
+            break;
+        }
+        fprintf(stderr, "mali_cl_daemon: candidate[%zu] %s failed: %s\n",
+                i, candidates[i], dlerror());
+    }
+    if (g_cl.dl_handle == NULL) {
+        fprintf(stderr, "mali_cl_daemon: all %zu Mali OpenCL driver candidates failed\n", ncand);
+        return -1;
+    }
+
+    {
+        void *ext_fn = dlsym(g_cl.dl_handle, "clGetExtensionFunctionAddress");
+        memcpy(&g_cl.clGetExtensionFunctionAddress, &ext_fn, sizeof(ext_fn));
+    }
+
+    RESOLVE_SYM(g_cl.clGetPlatformIDs, "clGetPlatformIDs", 1);
+    RESOLVE_SYM(g_cl.clGetPlatformInfo, "clGetPlatformInfo", 1);
+    RESOLVE_SYM(g_cl.clGetDeviceIDs, "clGetDeviceIDs", 1);
+    RESOLVE_SYM(g_cl.clGetDeviceInfo, "clGetDeviceInfo", 1);
+    RESOLVE_SYM(g_cl.clRetainDevice, "clRetainDevice", 0);
+    RESOLVE_SYM(g_cl.clReleaseDevice, "clReleaseDevice", 0);
+    RESOLVE_SYM(g_cl.clCreateContext, "clCreateContext", 1);
+    RESOLVE_SYM(g_cl.clCreateContextFromType, "clCreateContextFromType", 1);
+    RESOLVE_SYM(g_cl.clRetainContext, "clRetainContext", 1);
+    RESOLVE_SYM(g_cl.clReleaseContext, "clReleaseContext", 1);
+    RESOLVE_SYM(g_cl.clGetContextInfo, "clGetContextInfo", 1);
+    RESOLVE_SYM(g_cl.clCreateCommandQueue, "clCreateCommandQueue", 1);
+    RESOLVE_SYM(g_cl.clCreateCommandQueueWithProperties, "clCreateCommandQueueWithProperties", 0);
+    RESOLVE_SYM(g_cl.clRetainCommandQueue, "clRetainCommandQueue", 1);
+    RESOLVE_SYM(g_cl.clReleaseCommandQueue, "clReleaseCommandQueue", 1);
+    RESOLVE_SYM(g_cl.clGetCommandQueueInfo, "clGetCommandQueueInfo", 1);
+    RESOLVE_SYM(g_cl.clFlush, "clFlush", 1);
+    RESOLVE_SYM(g_cl.clFinish, "clFinish", 1);
+    RESOLVE_SYM(g_cl.clCreateBuffer, "clCreateBuffer", 1);
+    RESOLVE_SYM(g_cl.clImportMemoryARM, "clImportMemoryARM", 0);
+    RESOLVE_SYM(g_cl.clCreateImage, "clCreateImage", 0);
+    RESOLVE_SYM(g_cl.clCreateImage2D, "clCreateImage2D", 0);
+    RESOLVE_SYM(g_cl.clCreateImage3D, "clCreateImage3D", 0);
+    RESOLVE_SYM(g_cl.clRetainMemObject, "clRetainMemObject", 1);
+    RESOLVE_SYM(g_cl.clReleaseMemObject, "clReleaseMemObject", 1);
+    RESOLVE_SYM(g_cl.clGetImageInfo, "clGetImageInfo", 0);
+    RESOLVE_SYM(g_cl.clEnqueueReadBuffer, "clEnqueueReadBuffer", 1);
+    RESOLVE_SYM(g_cl.clEnqueueWriteBuffer, "clEnqueueWriteBuffer", 1);
+    RESOLVE_SYM(g_cl.clEnqueueReadImage, "clEnqueueReadImage", 0);
+    RESOLVE_SYM(g_cl.clEnqueueWriteImage, "clEnqueueWriteImage", 0);
+    RESOLVE_SYM(g_cl.clEnqueueCopyImage, "clEnqueueCopyImage", 0);
+    RESOLVE_SYM(g_cl.clEnqueueCopyBufferToImage, "clEnqueueCopyBufferToImage", 0);
+    RESOLVE_SYM(g_cl.clEnqueueCopyImageToBuffer, "clEnqueueCopyImageToBuffer", 0);
+    RESOLVE_SYM(g_cl.clEnqueueFillImage, "clEnqueueFillImage", 0);
+    RESOLVE_SYM(g_cl.clCreateProgramWithSource, "clCreateProgramWithSource", 1);
+    RESOLVE_SYM(g_cl.clCreateProgramWithBinary, "clCreateProgramWithBinary", 1);
+    RESOLVE_SYM(g_cl.clRetainProgram, "clRetainProgram", 1);
+    RESOLVE_SYM(g_cl.clReleaseProgram, "clReleaseProgram", 1);
+    RESOLVE_SYM(g_cl.clBuildProgram, "clBuildProgram", 1);
+    RESOLVE_SYM(g_cl.clGetProgramInfo, "clGetProgramInfo", 1);
+    RESOLVE_SYM(g_cl.clGetProgramBuildInfo, "clGetProgramBuildInfo", 1);
+    RESOLVE_SYM(g_cl.clCreateKernel, "clCreateKernel", 1);
+    RESOLVE_SYM(g_cl.clRetainKernel, "clRetainKernel", 1);
+    RESOLVE_SYM(g_cl.clReleaseKernel, "clReleaseKernel", 1);
+    RESOLVE_SYM(g_cl.clSetKernelArg, "clSetKernelArg", 1);
+    RESOLVE_SYM(g_cl.clGetKernelWorkGroupInfo, "clGetKernelWorkGroupInfo", 1);
+    RESOLVE_SYM(g_cl.clEnqueueNDRangeKernel, "clEnqueueNDRangeKernel", 1);
+    RESOLVE_SYM(g_cl.clWaitForEvents, "clWaitForEvents", 1);
+    RESOLVE_SYM(g_cl.clRetainEvent, "clRetainEvent", 1);
+    RESOLVE_SYM(g_cl.clReleaseEvent, "clReleaseEvent", 1);
+    RESOLVE_SYM(g_cl.clGetEventInfo, "clGetEventInfo", 1);
+    RESOLVE_SYM(g_cl.clGetEventProfilingInfo, "clGetEventProfilingInfo", 1);
+
+    cl_uint nplat = 0u;
+    cl_platform_id plat0 = NULL;
+    if (g_cl.clGetPlatformIDs(1u, &plat0, &nplat) != CL_SUCCESS || nplat == 0u || plat0 == NULL) {
+        fprintf(stderr, "mali_cl_daemon: clGetPlatformIDs returned 0 platforms\n");
+        return -1;
+    }
+    g_cl.platform_count = nplat;
+
+    pthread_mutex_lock(&g_tbl_lock);
+    (void)mcl_register_or_find_global_locked(MCL_HT_PLATFORM, plat0);
+    pthread_mutex_unlock(&g_tbl_lock);
+
+    cl_device_id dev0 = NULL;
+    cl_uint ndev = 0u;
+    /* CL_DEVICE_TYPE_ALL = 0xFFFFFFFF */
+    if (g_cl.clGetDeviceIDs(plat0, 0xFFFFFFFFull, 1u, &dev0, &ndev) == CL_SUCCESS && dev0 != NULL) {
+        pthread_mutex_lock(&g_tbl_lock);
+        (void)mcl_register_or_find_global_locked(MCL_HT_DEVICE, dev0);
+        pthread_mutex_unlock(&g_tbl_lock);
+        /* CL_DEVICE_MAX_COMPUTE_UNITS = 0x1002, CL_DEVICE_NAME = 0x102B */
+        cl_uint cu = 0u;
+        if (g_cl.clGetDeviceInfo(dev0, 0x1002u, sizeof(cu), &cu, NULL) == CL_SUCCESS) {
+            g_cl.compute_units = cu;
+        }
+        (void)g_cl.clGetDeviceInfo(dev0, 0x102Bu, sizeof(g_cl.device_name) - 1u,
+                                   g_cl.device_name, NULL);
+    }
+
+    g_cl.dma_heap_fd = open("/dev/dma_heap/system", O_RDONLY | O_CLOEXEC);
+    g_cl.hw_ready = 1;
+    fprintf(stderr, "mali_cl_daemon: GPU ready (%s, %u CUs, clImportMemoryARM=%d, dma_heap=%d)\n",
+            g_cl.device_name[0] ? g_cl.device_name : "Mali-GPU",
+            g_cl.compute_units, g_cl.clImportMemoryARM != NULL ? 1 : 0,
+            g_cl.dma_heap_fd >= 0 ? 1 : 0);
+    return 0;
+}
+
+static int srv_send_all(int fd, const void *buf, size_t len, int attach_fd)
+{
+    const uint8_t *p = (const uint8_t *)buf;
+    size_t sent = 0;
+    int first_with_fd = (attach_fd >= 0) ? 1 : 0;
+
+    while (sent < len) {
+        struct iovec iov;
+        iov.iov_base = (void *)(uintptr_t)(p + sent);
+        iov.iov_len = len - sent;
+
+        struct msghdr msg;
+        memset(&msg, 0, sizeof(msg));
+        msg.msg_iov = &iov;
+        msg.msg_iovlen = 1;
+
+        union {
+            char buf[CMSG_SPACE(sizeof(int))];
+            struct cmsghdr align;
+        } cmsg_u;
+
+        if (first_with_fd) {
+            memset(&cmsg_u, 0, sizeof(cmsg_u));
+            msg.msg_control = cmsg_u.buf;
+            msg.msg_controllen = sizeof(cmsg_u.buf);
+            struct cmsghdr *cm = CMSG_FIRSTHDR(&msg);
+            cm->cmsg_level = SOL_SOCKET;
+            cm->cmsg_type = SCM_RIGHTS;
+            cm->cmsg_len = CMSG_LEN(sizeof(int));
+            memcpy(CMSG_DATA(cm), &attach_fd, sizeof(int));
+        }
+
+        ssize_t n = sendmsg(fd, &msg, MSG_NOSIGNAL);
+        if (n < 0) {
+            if (errno == EINTR) {
+                continue;
+            }
+            return -1;
+        }
+        if (n == 0) {
+            return -1;
+        }
+        first_with_fd = 0;
+        sent += (size_t)n;
+    }
+    return 0;
+}
+
+static int srv_recv_all(int fd, void *buf, size_t len, int *out_fd)
+{
+    uint8_t *p = (uint8_t *)buf;
+    size_t got = 0;
+    int captured_fd = -1;
+
+    while (got < len) {
+        struct iovec iov;
+        iov.iov_base = p + got;
+        iov.iov_len = len - got;
+
+        struct msghdr msg;
+        memset(&msg, 0, sizeof(msg));
+        msg.msg_iov = &iov;
+        msg.msg_iovlen = 1;
+
+        union {
+            char buf[CMSG_SPACE(sizeof(int))];
+            struct cmsghdr align;
+        } cmsg_u;
+
+        if (out_fd != NULL && captured_fd < 0) {
+            memset(&cmsg_u, 0, sizeof(cmsg_u));
+            msg.msg_control = cmsg_u.buf;
+            msg.msg_controllen = sizeof(cmsg_u.buf);
+        }
+
+        ssize_t n = recvmsg(fd, &msg, MSG_CMSG_CLOEXEC);
+        if (n < 0) {
+            if (errno == EINTR) {
+                continue;
+            }
+            if (captured_fd >= 0) {
+                close(captured_fd);
+            }
+            return -1;
+        }
+        if (n == 0) {
+            if (captured_fd >= 0) {
+                close(captured_fd);
+            }
+            return -1;
+        }
+
+        if (msg.msg_controllen >= sizeof(struct cmsghdr)) {
+            struct cmsghdr *cm = CMSG_FIRSTHDR(&msg);
+            if (cm != NULL && cm->cmsg_level == SOL_SOCKET && cm->cmsg_type == SCM_RIGHTS &&
+                cm->cmsg_len >= CMSG_LEN(sizeof(int))) {
+                int rfd = -1;
+                memcpy(&rfd, CMSG_DATA(cm), sizeof(int));
+                if (rfd >= 0) {
+                    if (out_fd != NULL && captured_fd < 0) {
+                        captured_fd = rfd;
+                    } else {
+                        close(rfd);
+                    }
+                }
+            }
+        }
+        got += (size_t)n;
+    }
+
+    if (out_fd != NULL) {
+        *out_fd = captured_fd;
+    } else if (captured_fd >= 0) {
+        close(captured_fd);
+    }
+    return 0;
+}
+
+static int srv_send_reply(int fd, uint16_t opcode, uint32_t req_id, int32_t status,
+                          const void *payload, uint32_t payload_len, int attach_fd)
+{
+    struct mcl_rpc_hdr hdr;
+    memset(&hdr, 0, sizeof(hdr));
+    hdr.magic = MALI_CL_RPC_MAGIC;
+    hdr.version = MALI_CL_RPC_VERSION;
+    hdr.opcode = opcode;
+    hdr.status = status;
+    hdr.payload_len = payload_len;
+    hdr.flags = (attach_fd >= 0) ? MCL_FLAG_HAS_FD : 0u;
+    hdr.req_id = req_id;
+
+    if (srv_send_all(fd, &hdr, sizeof(hdr), attach_fd) != 0) {
+        return -1;
+    }
+    if (payload_len > 0u && payload != NULL) {
+        if (srv_send_all(fd, payload, payload_len, -1) != 0) {
+            return -1;
+        }
+    }
+    return 0;
+}
+
+static void srv_dmabuf_sync(int dmabuf_fd, uint64_t flags)
+{
+    if (dmabuf_fd < 0) {
+        return;
+    }
+    struct dma_buf_sync s;
+    memset(&s, 0, sizeof(s));
+    s.flags = flags;
+    int r;
+    do {
+        r = ioctl(dmabuf_fd, DMA_BUF_IOCTL_SYNC, &s);
+    } while (r != 0 && (errno == EINTR || errno == EAGAIN));
+}
+
+static int srv_handle_request(int cfd, uint32_t session_id,
+                              const struct mcl_rpc_hdr *hdr,
+                              const uint8_t *body, int recv_fd)
+{
+    uint32_t len = hdr->payload_len;
+
+    switch (hdr->opcode) {
+    case MCL_OP_HELLO: {
+        struct mcl_hello_resp resp;
+        memset(&resp, 0, sizeof(resp));
+        resp.hw_ready = (uint32_t)g_cl.hw_ready;
+        resp.platform_count = g_cl.platform_count;
+        resp.compute_units = g_cl.compute_units;
+        resp.has_arm_import_dmabuf = (g_cl.clImportMemoryARM != NULL) ? 1u : 0u;
+        memcpy(resp.device_name, g_cl.device_name, sizeof(resp.device_name));
+        return srv_send_reply(cfd, hdr->opcode, hdr->req_id, CL_SUCCESS, &resp, sizeof(resp), -1);
+    }
+
+    case MCL_OP_GET_PLATFORM_IDS: {
+        if (len < sizeof(struct mcl_get_ids_req)) {
+            return srv_send_reply(cfd, hdr->opcode, hdr->req_id, CL_INVALID_VALUE, NULL, 0u, -1);
+        }
+        const struct mcl_get_ids_req *req = (const struct mcl_get_ids_req *)body;
+        cl_uint total = 0u;
+        cl_platform_id raw_plats[16];
+        cl_int st = g_cl.clGetPlatformIDs(16u, raw_plats, &total);
+        if (st != CL_SUCCESS || total == 0u) {
+            return srv_send_reply(cfd, hdr->opcode, hdr->req_id, CL_PLATFORM_NOT_FOUND_KHR, NULL, 0u, -1);
+        }
+        uint32_t ret_cnt = (req->max_entries > 0u) ? ((total < req->max_entries) ? total : req->max_entries) : 0u;
+        if (ret_cnt > 16u) {
+            ret_cnt = 16u;
+        }
+        size_t rsz = sizeof(struct mcl_get_ids_resp) + (size_t)ret_cnt * sizeof(uint64_t);
+        uint8_t *rbuf = (uint8_t *)calloc(1u, rsz);
+        if (rbuf == NULL) {
+            return srv_send_reply(cfd, hdr->opcode, hdr->req_id, CL_OUT_OF_HOST_MEMORY, NULL, 0u, -1);
+        }
+        struct mcl_get_ids_resp *resp = (struct mcl_get_ids_resp *)rbuf;
+        resp->total_count = total;
+        resp->returned_count = ret_cnt;
+        uint64_t *out_h = (uint64_t *)(rbuf + sizeof(*resp));
+        pthread_mutex_lock(&g_tbl_lock);
+        for (uint32_t i = 0; i < ret_cnt; i++) {
+            out_h[i] = mcl_register_or_find_global_locked(MCL_HT_PLATFORM, raw_plats[i]);
+        }
+        pthread_mutex_unlock(&g_tbl_lock);
+        int rc = srv_send_reply(cfd, hdr->opcode, hdr->req_id, CL_SUCCESS, rbuf, (uint32_t)rsz, -1);
+        free(rbuf);
+        return rc;
+    }
+
+    case MCL_OP_GET_DEVICE_IDS: {
+        if (len < sizeof(struct mcl_get_ids_req)) {
+            return srv_send_reply(cfd, hdr->opcode, hdr->req_id, CL_INVALID_VALUE, NULL, 0u, -1);
+        }
+        const struct mcl_get_ids_req *req = (const struct mcl_get_ids_req *)body;
+        cl_platform_id real_plat = NULL;
+        if (req->parent_handle != 0ull) {
+            pthread_mutex_lock(&g_tbl_lock);
+            struct mcl_srv_slot *ps = mcl_lookup_slot_locked(req->parent_handle, MCL_HT_PLATFORM);
+            real_plat = (ps != NULL) ? ps->real_ptr : NULL;
+            pthread_mutex_unlock(&g_tbl_lock);
+            if (real_plat == NULL) {
+                return srv_send_reply(cfd, hdr->opcode, hdr->req_id, CL_INVALID_PLATFORM, NULL, 0u, -1);
+            }
+        } else {
+            cl_uint np = 0u;
+            (void)g_cl.clGetPlatformIDs(1u, &real_plat, &np);
+        }
+
+        cl_uint total = 0u;
+        cl_device_id raw_devs[16];
+        cl_int st = g_cl.clGetDeviceIDs(real_plat, req->device_type, 16u, raw_devs, &total);
+        if (st != CL_SUCCESS) {
+            return srv_send_reply(cfd, hdr->opcode, hdr->req_id, st, NULL, 0u, -1);
+        }
+        uint32_t ret_cnt = (req->max_entries > 0u) ? ((total < req->max_entries) ? total : req->max_entries) : 0u;
+        if (ret_cnt > 16u) {
+            ret_cnt = 16u;
+        }
+        size_t rsz = sizeof(struct mcl_get_ids_resp) + (size_t)ret_cnt * sizeof(uint64_t);
+        uint8_t *rbuf = (uint8_t *)calloc(1u, rsz);
+        if (rbuf == NULL) {
+            return srv_send_reply(cfd, hdr->opcode, hdr->req_id, CL_OUT_OF_HOST_MEMORY, NULL, 0u, -1);
+        }
+        struct mcl_get_ids_resp *resp = (struct mcl_get_ids_resp *)rbuf;
+        resp->total_count = total;
+        resp->returned_count = ret_cnt;
+        uint64_t *out_h = (uint64_t *)(rbuf + sizeof(*resp));
+        pthread_mutex_lock(&g_tbl_lock);
+        for (uint32_t i = 0; i < ret_cnt; i++) {
+            out_h[i] = mcl_register_or_find_global_locked(MCL_HT_DEVICE, raw_devs[i]);
+        }
+        pthread_mutex_unlock(&g_tbl_lock);
+        int rc = srv_send_reply(cfd, hdr->opcode, hdr->req_id, CL_SUCCESS, rbuf, (uint32_t)rsz, -1);
+        free(rbuf);
+        return rc;
+    }
+
+    case MCL_OP_GET_PLATFORM_INFO:
+    case MCL_OP_GET_DEVICE_INFO:
+    case MCL_OP_GET_OBJECT_INFO:
+    case MCL_OP_GET_PROGRAM_BUILD_INFO:
+    case MCL_OP_GET_KERNEL_WG_INFO: {
+        if (len < sizeof(struct mcl_get_info_req)) {
+            return srv_send_reply(cfd, hdr->opcode, hdr->req_id, CL_INVALID_VALUE, NULL, 0u, -1);
+        }
+        const struct mcl_get_info_req *req = (const struct mcl_get_info_req *)body;
+        pthread_mutex_lock(&g_tbl_lock);
+        struct mcl_srv_slot *s = mcl_lookup_slot_locked(req->handle, req->kind);
+        void *real_obj = (s != NULL) ? s->real_ptr : NULL;
+        void *real_sub = NULL;
+        if (req->sub_handle >= MALI_CL_HANDLE_TAG_VAL) {
+            struct mcl_srv_slot *ss = mcl_lookup_slot_locked(req->sub_handle, MCL_HT_DEVICE);
+            real_sub = (ss != NULL) ? ss->real_ptr : NULL;
+        }
+        pthread_mutex_unlock(&g_tbl_lock);
+        if (real_obj == NULL) {
+            return srv_send_reply(cfd, hdr->opcode, hdr->req_id, CL_INVALID_VALUE, NULL, 0u, -1);
+        }
+
+        size_t actual = 0u;
+        cl_int st = CL_INVALID_OPERATION;
+        if (hdr->opcode == MCL_OP_GET_PLATFORM_INFO) {
+            st = g_cl.clGetPlatformInfo(real_obj, req->param_name, 0u, NULL, &actual);
+        } else if (hdr->opcode == MCL_OP_GET_DEVICE_INFO) {
+            st = g_cl.clGetDeviceInfo(real_obj, req->param_name, 0u, NULL, &actual);
+        } else if (hdr->opcode == MCL_OP_GET_PROGRAM_BUILD_INFO) {
+            st = g_cl.clGetProgramBuildInfo(real_obj, real_sub, req->param_name, 0u, NULL, &actual);
+        } else if (hdr->opcode == MCL_OP_GET_KERNEL_WG_INFO) {
+            st = g_cl.clGetKernelWorkGroupInfo(real_obj, real_sub, req->param_name, 0u, NULL, &actual);
+        } else {
+            if (req->kind == MCL_HT_CONTEXT) {
+                st = g_cl.clGetContextInfo(real_obj, req->param_name, 0u, NULL, &actual);
+            } else if (req->kind == MCL_HT_QUEUE) {
+                st = g_cl.clGetCommandQueueInfo(real_obj, req->param_name, 0u, NULL, &actual);
+            } else if (req->kind == MCL_HT_PROGRAM) {
+                st = g_cl.clGetProgramInfo(real_obj, req->param_name, 0u, NULL, &actual);
+            } else if (req->kind == MCL_HT_MEM && g_cl.clGetImageInfo != NULL) {
+                st = g_cl.clGetImageInfo(real_obj, req->param_name, 0u, NULL, &actual);
+            } else if (req->kind == MCL_HT_EVENT) {
+                if (req->sub_handle == 2ull) {
+                    st = g_cl.clGetEventProfilingInfo(real_obj, req->param_name, 0u, NULL, &actual);
+                } else {
+                    st = g_cl.clGetEventInfo(real_obj, req->param_name, 0u, NULL, &actual);
+                }
+            }
+        }
+        if (st != CL_SUCCESS || actual > (32u * 1024u * 1024u)) {
+            return srv_send_reply(cfd, hdr->opcode, hdr->req_id, st != CL_SUCCESS ? st : CL_INVALID_VALUE, NULL, 0u, -1);
+        }
+
+        uint32_t ret_sz = (req->param_value_size > 0ull && actual > 0u) ? (uint32_t)actual : 0u;
+        if (req->param_value_size > 0ull && req->param_value_size < actual) {
+            return srv_send_reply(cfd, hdr->opcode, hdr->req_id, CL_INVALID_VALUE, NULL, 0u, -1);
+        }
+
+        size_t rsz = sizeof(struct mcl_get_info_resp) + ret_sz;
+        uint8_t *rbuf = (uint8_t *)calloc(1u, rsz);
+        if (rbuf == NULL) {
+            return srv_send_reply(cfd, hdr->opcode, hdr->req_id, CL_OUT_OF_HOST_MEMORY, NULL, 0u, -1);
+        }
+        struct mcl_get_info_resp *resp = (struct mcl_get_info_resp *)rbuf;
+        resp->actual_size = actual;
+        resp->returned_size = ret_sz;
+        void *dst = rbuf + sizeof(*resp);
+
+        if (ret_sz > 0u) {
+            /* Special case CL_PROGRAM_BINARIES (0x1166): caller passes array of uchar* pointers! */
+            if (hdr->opcode == MCL_OP_GET_OBJECT_INFO && req->kind == MCL_HT_PROGRAM &&
+                req->param_name == 0x1166u) {
+                size_t bin_sz = 0u;
+                if (g_cl.clGetProgramInfo(real_obj, 0x1165u /* CL_PROGRAM_BINARY_SIZES */,
+                                          sizeof(bin_sz), &bin_sz, NULL) == CL_SUCCESS && bin_sz > 0u &&
+                    bin_sz <= (16u * 1024u * 1024u)) {
+                    free(rbuf);
+                    rsz = sizeof(struct mcl_get_info_resp) + bin_sz;
+                    rbuf = (uint8_t *)calloc(1u, rsz);
+                    if (rbuf == NULL) {
+                        return srv_send_reply(cfd, hdr->opcode, hdr->req_id, CL_OUT_OF_HOST_MEMORY, NULL, 0u, -1);
+                    }
+                    resp = (struct mcl_get_info_resp *)rbuf;
+                    resp->actual_size = bin_sz;
+                    resp->returned_size = (uint32_t)bin_sz;
+                    unsigned char *bptr = rbuf + sizeof(*resp);
+                    st = g_cl.clGetProgramInfo(real_obj, 0x1166u, sizeof(bptr), &bptr, NULL);
+                    int rc = srv_send_reply(cfd, hdr->opcode, hdr->req_id, st, rbuf, (uint32_t)rsz, -1);
+                    free(rbuf);
+                    return rc;
+                }
+            }
+
+            if (hdr->opcode == MCL_OP_GET_PLATFORM_INFO) {
+                st = g_cl.clGetPlatformInfo(real_obj, req->param_name, ret_sz, dst, NULL);
+            } else if (hdr->opcode == MCL_OP_GET_DEVICE_INFO) {
+                st = g_cl.clGetDeviceInfo(real_obj, req->param_name, ret_sz, dst, NULL);
+            } else if (hdr->opcode == MCL_OP_GET_PROGRAM_BUILD_INFO) {
+                st = g_cl.clGetProgramBuildInfo(real_obj, real_sub, req->param_name, ret_sz, dst, NULL);
+            } else if (hdr->opcode == MCL_OP_GET_KERNEL_WG_INFO) {
+                st = g_cl.clGetKernelWorkGroupInfo(real_obj, real_sub, req->param_name, ret_sz, dst, NULL);
+            } else if (req->kind == MCL_HT_CONTEXT) {
+                st = g_cl.clGetContextInfo(real_obj, req->param_name, ret_sz, dst, NULL);
+                /* Translate CL_CONTEXT_DEVICES (0x1081) raw pointers to handles */
+                if (st == CL_SUCCESS && req->param_name == 0x1081u) {
+                    size_t cnt = ret_sz / sizeof(void *);
+                    void **ptrs = (void **)dst;
+                    pthread_mutex_lock(&g_tbl_lock);
+                    for (size_t k = 0; k < cnt; k++) {
+                        ptrs[k] = (void *)(uintptr_t)mcl_find_handle_by_real_locked(MCL_HT_DEVICE, session_id, ptrs[k]);
+                    }
+                    pthread_mutex_unlock(&g_tbl_lock);
+                }
+            } else if (req->kind == MCL_HT_QUEUE) {
+                st = g_cl.clGetCommandQueueInfo(real_obj, req->param_name, ret_sz, dst, NULL);
+                if (st == CL_SUCCESS && (req->param_name == 0x1090u || req->param_name == 0x1091u) &&
+                    ret_sz == sizeof(void *)) {
+                    uint32_t tk = (req->param_name == 0x1090u) ? MCL_HT_CONTEXT : MCL_HT_DEVICE;
+                    void *rp = *(void **)dst;
+                    pthread_mutex_lock(&g_tbl_lock);
+                    *(uint64_t *)dst = mcl_find_handle_by_real_locked(tk, session_id, rp);
+                    pthread_mutex_unlock(&g_tbl_lock);
+                }
+            } else if (req->kind == MCL_HT_PROGRAM) {
+                st = g_cl.clGetProgramInfo(real_obj, req->param_name, ret_sz, dst, NULL);
+                if (st == CL_SUCCESS && req->param_name == 0x1163u /* CL_PROGRAM_DEVICES */) {
+                    size_t cnt = ret_sz / sizeof(void *);
+                    void **ptrs = (void **)dst;
+                    pthread_mutex_lock(&g_tbl_lock);
+                    for (size_t k = 0; k < cnt; k++) {
+                        ptrs[k] = (void *)(uintptr_t)mcl_find_handle_by_real_locked(MCL_HT_DEVICE, session_id, ptrs[k]);
+                    }
+                    pthread_mutex_unlock(&g_tbl_lock);
+                }
+            } else if (req->kind == MCL_HT_MEM && g_cl.clGetImageInfo != NULL) {
+                st = g_cl.clGetImageInfo(real_obj, req->param_name, ret_sz, dst, NULL);
+            } else if (req->kind == MCL_HT_EVENT) {
+                if (req->sub_handle == 2ull) {
+                    st = g_cl.clGetEventProfilingInfo(real_obj, req->param_name, ret_sz, dst, NULL);
+                } else {
+                    st = g_cl.clGetEventInfo(real_obj, req->param_name, ret_sz, dst, NULL);
+                }
+            }
+        }
+        int rc = srv_send_reply(cfd, hdr->opcode, hdr->req_id, st, rbuf, (uint32_t)rsz, -1);
+        free(rbuf);
+        return rc;
+    }
+
+    case MCL_OP_RETAIN_RELEASE: {
+        if (len < sizeof(struct mcl_retain_release_req)) {
+            return srv_send_reply(cfd, hdr->opcode, hdr->req_id, CL_INVALID_VALUE, NULL, 0u, -1);
+        }
+        const struct mcl_retain_release_req *req = (const struct mcl_retain_release_req *)body;
+        if (req->kind == MCL_HT_DEVICE) {
+            return srv_send_reply(cfd, hdr->opcode, hdr->req_id, CL_SUCCESS, NULL, 0u, -1);
+        }
+        struct mcl_srv_slot victim;
+        int do_destroy = 0;
+        pthread_mutex_lock(&g_tbl_lock);
+        struct mcl_srv_slot *s = mcl_lookup_slot_locked(req->handle, req->kind);
+        if (s == NULL) {
+            pthread_mutex_unlock(&g_tbl_lock);
+            return srv_send_reply(cfd, hdr->opcode, hdr->req_id, CL_INVALID_VALUE, NULL, 0u, -1);
+        }
+        if (!req->is_release) {
+            s->refcount++;
+        } else {
+            if (s->refcount > 1u) {
+                s->refcount--;
+            } else {
+                victim = *s;
+                memset(s, 0, sizeof(*s));
+                s->shm_fd = -1;
+                do_destroy = 1;
+            }
+        }
+        pthread_mutex_unlock(&g_tbl_lock);
+        if (do_destroy) {
+            mcl_destroy_slot_resources(&victim);
+        }
+        return srv_send_reply(cfd, hdr->opcode, hdr->req_id, CL_SUCCESS, NULL, 0u, -1);
+    }
+
+    case MCL_OP_CREATE_CONTEXT:
+    case MCL_OP_CREATE_CONTEXT_FROM_TYPE: {
+        if (len < sizeof(struct mcl_create_ctx_req)) {
+            return srv_send_reply(cfd, hdr->opcode, hdr->req_id, CL_INVALID_VALUE, NULL, 0u, -1);
+        }
+        const struct mcl_create_ctx_req *req = (const struct mcl_create_ctx_req *)body;
+        cl_context_properties props[3] = {0, 0, 0};
+        const cl_context_properties *p_arg = NULL;
+        if (req->platform_handle != 0ull) {
+            pthread_mutex_lock(&g_tbl_lock);
+            struct mcl_srv_slot *ps = mcl_lookup_slot_locked(req->platform_handle, MCL_HT_PLATFORM);
+            void *rp = (ps != NULL) ? ps->real_ptr : NULL;
+            pthread_mutex_unlock(&g_tbl_lock);
+            if (rp == NULL) {
+                return srv_send_reply(cfd, hdr->opcode, hdr->req_id, CL_INVALID_PLATFORM, NULL, 0u, -1);
+            }
+            props[0] = (cl_context_properties)0x1084;
+            props[1] = (cl_context_properties)(uintptr_t)rp;
+            props[2] = 0;
+            p_arg = props;
+        }
+
+        cl_int st = CL_INVALID_OPERATION;
+        cl_context real_ctx = NULL;
+        if (hdr->opcode == MCL_OP_CREATE_CONTEXT_FROM_TYPE) {
+            real_ctx = g_cl.clCreateContextFromType(p_arg, req->device_type, NULL, NULL, &st);
+        } else {
+            if (req->num_devices == 0u || req->num_devices > 16u ||
+                len < sizeof(*req) + (size_t)req->num_devices * sizeof(uint64_t)) {
+                return srv_send_reply(cfd, hdr->opcode, hdr->req_id, CL_INVALID_VALUE, NULL, 0u, -1);
+            }
+            const uint64_t *dh = (const uint64_t *)(body + sizeof(*req));
+            cl_device_id rdevs[16];
+            pthread_mutex_lock(&g_tbl_lock);
+            for (uint32_t i = 0; i < req->num_devices; i++) {
+                struct mcl_srv_slot *ds = mcl_lookup_slot_locked(dh[i], MCL_HT_DEVICE);
+                if (ds == NULL) {
+                    pthread_mutex_unlock(&g_tbl_lock);
+                    return srv_send_reply(cfd, hdr->opcode, hdr->req_id, CL_INVALID_DEVICE, NULL, 0u, -1);
+                }
+                rdevs[i] = ds->real_ptr;
+            }
+            pthread_mutex_unlock(&g_tbl_lock);
+            real_ctx = g_cl.clCreateContext(p_arg, req->num_devices, rdevs, NULL, NULL, &st);
+        }
+        if (real_ctx == NULL || st != CL_SUCCESS) {
+            return srv_send_reply(cfd, hdr->opcode, hdr->req_id, st != CL_SUCCESS ? st : CL_OUT_OF_RESOURCES, NULL, 0u, -1);
+        }
+        pthread_mutex_lock(&g_tbl_lock);
+        uint64_t ch = mcl_alloc_session_handle_locked(MCL_HT_CONTEXT, session_id, real_ctx);
+        pthread_mutex_unlock(&g_tbl_lock);
+        if (ch == 0ull) {
+            g_cl.clReleaseContext(real_ctx);
+            return srv_send_reply(cfd, hdr->opcode, hdr->req_id, CL_OUT_OF_HOST_MEMORY, NULL, 0u, -1);
+        }
+        struct mcl_handle_resp resp = { .handle = ch, .extra = 0ull };
+        return srv_send_reply(cfd, hdr->opcode, hdr->req_id, CL_SUCCESS, &resp, sizeof(resp), -1);
+    }
+
+    case MCL_OP_CREATE_COMMAND_QUEUE: {
+        if (len < sizeof(struct mcl_create_queue_req)) {
+            return srv_send_reply(cfd, hdr->opcode, hdr->req_id, CL_INVALID_VALUE, NULL, 0u, -1);
+        }
+        const struct mcl_create_queue_req *req = (const struct mcl_create_queue_req *)body;
+        pthread_mutex_lock(&g_tbl_lock);
+        struct mcl_srv_slot *cs = mcl_lookup_slot_locked(req->ctx_handle, MCL_HT_CONTEXT);
+        struct mcl_srv_slot *ds = mcl_lookup_slot_locked(req->dev_handle, MCL_HT_DEVICE);
+        void *rctx = (cs != NULL) ? cs->real_ptr : NULL;
+        void *rdev = (ds != NULL) ? ds->real_ptr : NULL;
+        pthread_mutex_unlock(&g_tbl_lock);
+        if (rctx == NULL || rdev == NULL) {
+            return srv_send_reply(cfd, hdr->opcode, hdr->req_id, CL_INVALID_CONTEXT, NULL, 0u, -1);
+        }
+        cl_int st = CL_INVALID_OPERATION;
+        cl_command_queue rq = NULL;
+        if (req->with_props && g_cl.clCreateCommandQueueWithProperties != NULL) {
+            const cl_queue_properties *qp = NULL;
+            if (req->prop_words > 0u && len >= sizeof(*req) + (size_t)req->prop_words * sizeof(uint64_t)) {
+                qp = (const cl_queue_properties *)(body + sizeof(*req));
+            }
+            rq = g_cl.clCreateCommandQueueWithProperties(rctx, rdev, qp, &st);
+        } else {
+            rq = g_cl.clCreateCommandQueue(rctx, rdev, req->properties, &st);
+        }
+        if (rq == NULL || st != CL_SUCCESS) {
+            return srv_send_reply(cfd, hdr->opcode, hdr->req_id, st != CL_SUCCESS ? st : CL_OUT_OF_RESOURCES, NULL, 0u, -1);
+        }
+        pthread_mutex_lock(&g_tbl_lock);
+        uint64_t qh = mcl_alloc_session_handle_locked(MCL_HT_QUEUE, session_id, rq);
+        pthread_mutex_unlock(&g_tbl_lock);
+        if (qh == 0ull) {
+            g_cl.clReleaseCommandQueue(rq);
+            return srv_send_reply(cfd, hdr->opcode, hdr->req_id, CL_OUT_OF_HOST_MEMORY, NULL, 0u, -1);
+        }
+        struct mcl_handle_resp resp = { .handle = qh, .extra = 0ull };
+        return srv_send_reply(cfd, hdr->opcode, hdr->req_id, CL_SUCCESS, &resp, sizeof(resp), -1);
+    }
+
+    case MCL_OP_FLUSH_FINISH: {
+        if (len < sizeof(struct mcl_retain_release_req)) {
+            return srv_send_reply(cfd, hdr->opcode, hdr->req_id, CL_INVALID_VALUE, NULL, 0u, -1);
+        }
+        const struct mcl_retain_release_req *req = (const struct mcl_retain_release_req *)body;
+        pthread_mutex_lock(&g_tbl_lock);
+        struct mcl_srv_slot *qs = mcl_lookup_slot_locked(req->handle, MCL_HT_QUEUE);
+        void *rq = (qs != NULL) ? qs->real_ptr : NULL;
+        pthread_mutex_unlock(&g_tbl_lock);
+        if (rq == NULL) {
+            return srv_send_reply(cfd, hdr->opcode, hdr->req_id, CL_INVALID_COMMAND_QUEUE, NULL, 0u, -1);
+        }
+        cl_int st = req->is_release ? g_cl.clFinish(rq) : g_cl.clFlush(rq);
+        return srv_send_reply(cfd, hdr->opcode, hdr->req_id, st, NULL, 0u, -1);
+    }
+
+    case MCL_OP_IMPORT_DMABUF_ARM: {
+        if (len < sizeof(struct mcl_create_buffer_req) || recv_fd < 0) {
+            return srv_send_reply(cfd, hdr->opcode, hdr->req_id, CL_INVALID_VALUE, NULL, 0u, -1);
+        }
+        const struct mcl_create_buffer_req *req = (const struct mcl_create_buffer_req *)body;
+        pthread_mutex_lock(&g_tbl_lock);
+        struct mcl_srv_slot *cs = mcl_lookup_slot_locked(req->ctx_handle, MCL_HT_CONTEXT);
+        void *rctx = (cs != NULL) ? cs->real_ptr : NULL;
+        pthread_mutex_unlock(&g_tbl_lock);
+        if (rctx == NULL || g_cl.clImportMemoryARM == NULL) {
+            return srv_send_reply(cfd, hdr->opcode, hdr->req_id, CL_INVALID_OPERATION, NULL, 0u, -1);
+        }
+
+        const cl_import_properties_arm iprops[3] = {
+            CL_IMPORT_TYPE_ARM, CL_IMPORT_TYPE_DMA_BUF_ARM, 0
+        };
+        cl_int st = CL_INVALID_OPERATION;
+        int import_fd = recv_fd;
+        cl_mem rmem = g_cl.clImportMemoryARM(rctx, req->flags & 0x7ull, iprops,
+                                             &import_fd, (size_t)req->size, &st);
+        if (rmem == NULL || st != CL_SUCCESS) {
+            return srv_send_reply(cfd, hdr->opcode, hdr->req_id, st != CL_SUCCESS ? st : CL_MEM_OBJECT_ALLOCATION_FAILURE, NULL, 0u, -1);
+        }
+
+        int dup_fd = fcntl(recv_fd, F_DUPFD_CLOEXEC, 3);
+        pthread_mutex_lock(&g_tbl_lock);
+        uint64_t mh = mcl_alloc_session_handle_locked(MCL_HT_MEM, session_id, rmem);
+        struct mcl_srv_slot *ms = (mh != 0ull) ? mcl_lookup_slot_locked(mh, MCL_HT_MEM) : NULL;
+        if (ms != NULL) {
+            ms->shm_fd = dup_fd;
+            ms->is_zero_copy_dmabuf = 1;
+            ms->buf_size = (size_t)req->size;
+        }
+        pthread_mutex_unlock(&g_tbl_lock);
+        if (mh == 0ull) {
+            if (dup_fd >= 0) close(dup_fd);
+            g_cl.clReleaseMemObject(rmem);
+            return srv_send_reply(cfd, hdr->opcode, hdr->req_id, CL_OUT_OF_HOST_MEMORY, NULL, 0u, -1);
+        }
+        struct mcl_create_buffer_resp resp = {
+            .mem_handle = mh, .size = req->size, .backed_by_fd = 1u, .reserved = 0u
+        };
+        return srv_send_reply(cfd, hdr->opcode, hdr->req_id, CL_SUCCESS, &resp, sizeof(resp), -1);
+    }
+
+    case MCL_OP_CREATE_BUFFER: {
+        if (len < sizeof(struct mcl_create_buffer_req)) {
+            return srv_send_reply(cfd, hdr->opcode, hdr->req_id, CL_INVALID_VALUE, NULL, 0u, -1);
+        }
+        const struct mcl_create_buffer_req *req = (const struct mcl_create_buffer_req *)body;
+        size_t bsz = (size_t)req->size;
+        if (bsz == 0u || (req->has_initial_data && len < sizeof(*req) + bsz)) {
+            return srv_send_reply(cfd, hdr->opcode, hdr->req_id, CL_INVALID_BUFFER_SIZE, NULL, 0u, -1);
+        }
+        const void *init_data = req->has_initial_data ? (body + sizeof(*req)) : NULL;
+
+        pthread_mutex_lock(&g_tbl_lock);
+        struct mcl_srv_slot *cs = mcl_lookup_slot_locked(req->ctx_handle, MCL_HT_CONTEXT);
+        void *rctx = (cs != NULL) ? cs->real_ptr : NULL;
+        pthread_mutex_unlock(&g_tbl_lock);
+        if (rctx == NULL) {
+            return srv_send_reply(cfd, hdr->opcode, hdr->req_id, CL_INVALID_CONTEXT, NULL, 0u, -1);
+        }
+
+        long ps = sysconf(_SC_PAGESIZE);
+        size_t page_sz = (ps > 0) ? (size_t)ps : 4096u;
+        size_t map_len = (bsz + page_sz - 1u) & ~(page_sz - 1u);
+
+        int backing_fd = -1;
+        void *backing_ptr = NULL;
+        int is_zc_dmabuf = 0;
+        cl_mem rmem = NULL;
+        cl_int st = CL_INVALID_OPERATION;
+
+        /* Path 1: True zero-copy /dev/dma_heap/system + clImportMemoryARM */
+        if (req->want_shm_fd && g_cl.dma_heap_fd >= 0 && g_cl.clImportMemoryARM != NULL) {
+            struct dma_heap_allocation_data ha;
+            memset(&ha, 0, sizeof(ha));
+            ha.len = map_len;
+            ha.fd_flags = O_RDWR | O_CLOEXEC;
+            if (ioctl(g_cl.dma_heap_fd, DMA_HEAP_IOCTL_ALLOC, &ha) == 0 && ha.fd >= 0) {
+                void *mp = mmap(NULL, map_len, PROT_READ | PROT_WRITE, MAP_SHARED, ha.fd, 0);
+                if (mp != MAP_FAILED) {
+                    if (init_data != NULL) {
+                        memcpy(mp, init_data, bsz);
+                        srv_dmabuf_sync(ha.fd, DMA_BUF_SYNC_END | DMA_BUF_SYNC_WRITE);
+                    }
+                    const cl_import_properties_arm iprops[3] = {
+                        CL_IMPORT_TYPE_ARM, CL_IMPORT_TYPE_DMA_BUF_ARM, 0
+                    };
+                    int imp_fd = ha.fd;
+                    rmem = g_cl.clImportMemoryARM(rctx, req->flags & 0x7ull, iprops,
+                                                  &imp_fd, map_len, &st);
+                    if (rmem != NULL && st == CL_SUCCESS) {
+                        backing_fd = ha.fd;
+                        backing_ptr = mp;
+                        is_zc_dmabuf = 1;
+                    } else {
+                        munmap(mp, map_len);
+                        close(ha.fd);
+                        rmem = NULL;
+                    }
+                } else {
+                    close(ha.fd);
+                }
+            }
+        }
+
+        /* Path 2: Shared memfd page + driver clCreateBuffer */
+        if (rmem == NULL) {
+            cl_mem_flags cflags = req->flags & ~(CL_MEM_USE_HOST_PTR | CL_MEM_COPY_HOST_PTR);
+            if (init_data != NULL) {
+                cflags |= CL_MEM_COPY_HOST_PTR;
+            }
+            rmem = g_cl.clCreateBuffer(rctx, cflags, bsz, (void *)(uintptr_t)init_data, &st);
+            if (rmem == NULL || st != CL_SUCCESS) {
+                return srv_send_reply(cfd, hdr->opcode, hdr->req_id, st != CL_SUCCESS ? st : CL_MEM_OBJECT_ALLOCATION_FAILURE, NULL, 0u, -1);
+            }
+            if (req->want_shm_fd) {
+                int mfd = mcl_create_memfd("dijun_mali_cl");
+                if (mfd >= 0 && ftruncate(mfd, (off_t)map_len) == 0) {
+                    void *mp = mmap(NULL, map_len, PROT_READ | PROT_WRITE, MAP_SHARED, mfd, 0);
+                    if (mp != MAP_FAILED) {
+                        if (init_data != NULL) {
+                            memcpy(mp, init_data, bsz);
+                        }
+                        backing_fd = mfd;
+                        backing_ptr = mp;
+                    } else {
+                        close(mfd);
+                    }
+                } else if (mfd >= 0) {
+                    close(mfd);
+                }
+            }
+        }
+
+        pthread_mutex_lock(&g_tbl_lock);
+        uint64_t mh = mcl_alloc_session_handle_locked(MCL_HT_MEM, session_id, rmem);
+        struct mcl_srv_slot *ms = (mh != 0ull) ? mcl_lookup_slot_locked(mh, MCL_HT_MEM) : NULL;
+        if (ms != NULL) {
+            ms->shm_fd = backing_fd;
+            ms->is_zero_copy_dmabuf = is_zc_dmabuf;
+            ms->shm_ptr = backing_ptr;
+            ms->shm_map_len = map_len;
+            ms->buf_size = bsz;
+        }
+        pthread_mutex_unlock(&g_tbl_lock);
+
+        if (mh == 0ull) {
+            if (backing_ptr != NULL) munmap(backing_ptr, map_len);
+            if (backing_fd >= 0) close(backing_fd);
+            g_cl.clReleaseMemObject(rmem);
+            return srv_send_reply(cfd, hdr->opcode, hdr->req_id, CL_OUT_OF_HOST_MEMORY, NULL, 0u, -1);
+        }
+
+        struct mcl_create_buffer_resp resp = {
+            .mem_handle = mh,
+            .size = bsz,
+            .backed_by_fd = (backing_fd >= 0) ? (is_zc_dmabuf ? 1u : 2u) : 0u,
+            .reserved = 0u,
+        };
+        return srv_send_reply(cfd, hdr->opcode, hdr->req_id, CL_SUCCESS, &resp, sizeof(resp), backing_fd);
+    }
+
+    case MCL_OP_SYNC_MAP_BUFFER:
+    case MCL_OP_SYNC_UNMAP_MEM: {
+        if (len < sizeof(struct mcl_map_sync_req)) {
+            return srv_send_reply(cfd, hdr->opcode, hdr->req_id, CL_INVALID_VALUE, NULL, 0u, -1);
+        }
+        const struct mcl_map_sync_req *req = (const struct mcl_map_sync_req *)body;
+        pthread_mutex_lock(&g_tbl_lock);
+        struct mcl_srv_slot *qs = mcl_lookup_slot_locked(req->queue_handle, MCL_HT_QUEUE);
+        struct mcl_srv_slot *ms = mcl_lookup_slot_locked(req->mem_handle, MCL_HT_MEM);
+        void *rq = (qs != NULL) ? qs->real_ptr : NULL;
+        void *rmem = (ms != NULL) ? ms->real_ptr : NULL;
+        void *shm_p = (ms != NULL) ? ms->shm_ptr : NULL;
+        size_t bsz = (ms != NULL) ? ms->buf_size : 0u;
+        int zc = (ms != NULL) ? ms->is_zero_copy_dmabuf : 0;
+        int sfd = (ms != NULL) ? ms->shm_fd : -1;
+        pthread_mutex_unlock(&g_tbl_lock);
+        if (rq == NULL || rmem == NULL) {
+            return srv_send_reply(cfd, hdr->opcode, hdr->req_id, CL_INVALID_MEM_OBJECT, NULL, 0u, -1);
+        }
+
+        cl_int st = CL_SUCCESS;
+        cl_event rev = NULL;
+        if (hdr->opcode == MCL_OP_SYNC_MAP_BUFFER) {
+            if (zc) {
+                st = g_cl.clFinish(rq);
+                if ((req->map_flags & CL_MAP_READ) != 0ull) {
+                    srv_dmabuf_sync(sfd, DMA_BUF_SYNC_START | DMA_BUF_SYNC_READ);
+                }
+            } else if (shm_p != NULL && (req->map_flags & CL_MAP_READ) != 0ull &&
+                       req->offset + req->size <= bsz) {
+                st = g_cl.clEnqueueReadBuffer(rq, rmem, 1u, (size_t)req->offset, (size_t)req->size,
+                                              (uint8_t *)shm_p + req->offset, 0u, NULL,
+                                              req->want_event ? &rev : NULL);
+            } else {
+                st = g_cl.clFinish(rq);
+            }
+        } else {
+            if (zc) {
+                if ((req->map_flags & (CL_MAP_WRITE | CL_MAP_WRITE_INVALIDATE_REGION)) != 0ull) {
+                    srv_dmabuf_sync(sfd, DMA_BUF_SYNC_END | DMA_BUF_SYNC_WRITE);
+                } else {
+                    srv_dmabuf_sync(sfd, DMA_BUF_SYNC_END | DMA_BUF_SYNC_READ);
+                }
+            } else if (shm_p != NULL &&
+                       (req->map_flags & (CL_MAP_WRITE | CL_MAP_WRITE_INVALIDATE_REGION)) != 0ull &&
+                       req->offset + req->size <= bsz) {
+                st = g_cl.clEnqueueWriteBuffer(rq, rmem, 1u, (size_t)req->offset, (size_t)req->size,
+                                               (const uint8_t *)shm_p + req->offset, 0u, NULL,
+                                               req->want_event ? &rev : NULL);
+            }
+        }
+
+        struct mcl_handle_resp resp = { .handle = 0ull, .extra = 0ull };
+        if (st == CL_SUCCESS && req->want_event && rev != NULL) {
+            pthread_mutex_lock(&g_tbl_lock);
+            resp.handle = mcl_alloc_session_handle_locked(MCL_HT_EVENT, session_id, rev);
+            pthread_mutex_unlock(&g_tbl_lock);
+            if (resp.handle == 0ull) {
+                g_cl.clReleaseEvent(rev);
+            }
+        }
+        return srv_send_reply(cfd, hdr->opcode, hdr->req_id, st, &resp, sizeof(resp), -1);
+    }
+
+    case MCL_OP_READ_BUFFER: {
+        if (len < sizeof(struct mcl_rw_buffer_req)) {
+            return srv_send_reply(cfd, hdr->opcode, hdr->req_id, CL_INVALID_VALUE, NULL, 0u, -1);
+        }
+        const struct mcl_rw_buffer_req *req = (const struct mcl_rw_buffer_req *)body;
+        if (req->size > MALI_CL_MAX_PAYLOAD - sizeof(struct mcl_rw_buffer_resp)) {
+            return srv_send_reply(cfd, hdr->opcode, hdr->req_id, CL_INVALID_VALUE, NULL, 0u, -1);
+        }
+        pthread_mutex_lock(&g_tbl_lock);
+        struct mcl_srv_slot *qs = mcl_lookup_slot_locked(req->queue_handle, MCL_HT_QUEUE);
+        struct mcl_srv_slot *ms = mcl_lookup_slot_locked(req->mem_handle, MCL_HT_MEM);
+        void *rq = (qs != NULL) ? qs->real_ptr : NULL;
+        void *rmem = (ms != NULL) ? ms->real_ptr : NULL;
+        pthread_mutex_unlock(&g_tbl_lock);
+        if (rq == NULL || rmem == NULL) {
+            return srv_send_reply(cfd, hdr->opcode, hdr->req_id, CL_INVALID_MEM_OBJECT, NULL, 0u, -1);
+        }
+
+        size_t rsz = sizeof(struct mcl_rw_buffer_resp) + (size_t)req->size;
+        uint8_t *rbuf = (uint8_t *)calloc(1u, rsz);
+        if (rbuf == NULL) {
+            return srv_send_reply(cfd, hdr->opcode, hdr->req_id, CL_OUT_OF_HOST_MEMORY, NULL, 0u, -1);
+        }
+        struct mcl_rw_buffer_resp *resp = (struct mcl_rw_buffer_resp *)rbuf;
+        cl_event rev = NULL;
+        cl_int st = g_cl.clEnqueueReadBuffer(rq, rmem, 1u, (size_t)req->offset, (size_t)req->size,
+                                             rbuf + sizeof(*resp), 0u, NULL,
+                                             req->want_event ? &rev : NULL);
+        if (st == CL_SUCCESS) {
+            resp->bytes = req->size;
+            if (req->want_event && rev != NULL) {
+                pthread_mutex_lock(&g_tbl_lock);
+                resp->event_handle = mcl_alloc_session_handle_locked(MCL_HT_EVENT, session_id, rev);
+                pthread_mutex_unlock(&g_tbl_lock);
+                if (resp->event_handle == 0ull) g_cl.clReleaseEvent(rev);
+            }
+        }
+        int rc = srv_send_reply(cfd, hdr->opcode, hdr->req_id, st, rbuf,
+                                st == CL_SUCCESS ? (uint32_t)rsz : 0u, -1);
+        free(rbuf);
+        return rc;
+    }
+
+    case MCL_OP_WRITE_BUFFER: {
+        if (len < sizeof(struct mcl_rw_buffer_req)) {
+            return srv_send_reply(cfd, hdr->opcode, hdr->req_id, CL_INVALID_VALUE, NULL, 0u, -1);
+        }
+        const struct mcl_rw_buffer_req *req = (const struct mcl_rw_buffer_req *)body;
+        if (len < sizeof(*req) + (size_t)req->size) {
+            return srv_send_reply(cfd, hdr->opcode, hdr->req_id, CL_INVALID_VALUE, NULL, 0u, -1);
+        }
+        pthread_mutex_lock(&g_tbl_lock);
+        struct mcl_srv_slot *qs = mcl_lookup_slot_locked(req->queue_handle, MCL_HT_QUEUE);
+        struct mcl_srv_slot *ms = mcl_lookup_slot_locked(req->mem_handle, MCL_HT_MEM);
+        void *rq = (qs != NULL) ? qs->real_ptr : NULL;
+        void *rmem = (ms != NULL) ? ms->real_ptr : NULL;
+        pthread_mutex_unlock(&g_tbl_lock);
+        if (rq == NULL || rmem == NULL) {
+            return srv_send_reply(cfd, hdr->opcode, hdr->req_id, CL_INVALID_MEM_OBJECT, NULL, 0u, -1);
+        }
+
+        cl_event rev = NULL;
+        cl_int st = g_cl.clEnqueueWriteBuffer(rq, rmem, 1u, (size_t)req->offset, (size_t)req->size,
+                                              body + sizeof(*req), 0u, NULL,
+                                              req->want_event ? &rev : NULL);
+        struct mcl_rw_buffer_resp resp = { .event_handle = 0ull, .bytes = req->size };
+        if (st == CL_SUCCESS && req->want_event && rev != NULL) {
+            pthread_mutex_lock(&g_tbl_lock);
+            resp.event_handle = mcl_alloc_session_handle_locked(MCL_HT_EVENT, session_id, rev);
+            pthread_mutex_unlock(&g_tbl_lock);
+            if (resp.event_handle == 0ull) g_cl.clReleaseEvent(rev);
+        }
+        return srv_send_reply(cfd, hdr->opcode, hdr->req_id, st, &resp, sizeof(resp), -1);
+    }
+
+    case MCL_OP_CREATE_IMAGE: {
+        if (len < sizeof(struct mcl_create_image_req)) {
+            return srv_send_reply(cfd, hdr->opcode, hdr->req_id, CL_INVALID_VALUE, NULL, 0u, -1);
+        }
+        const struct mcl_create_image_req *req = (const struct mcl_create_image_req *)body;
+        if (req->has_initial_data && len < sizeof(*req) + (size_t)req->initial_bytes) {
+            return srv_send_reply(cfd, hdr->opcode, hdr->req_id, CL_INVALID_VALUE, NULL, 0u, -1);
+        }
+        pthread_mutex_lock(&g_tbl_lock);
+        struct mcl_srv_slot *cs = mcl_lookup_slot_locked(req->ctx_handle, MCL_HT_CONTEXT);
+        void *rctx = (cs != NULL) ? cs->real_ptr : NULL;
+        void *rbuf_mem = NULL;
+        if (req->buffer_handle != 0ull) {
+            struct mcl_srv_slot *bs = mcl_lookup_slot_locked(req->buffer_handle, MCL_HT_MEM);
+            rbuf_mem = (bs != NULL) ? bs->real_ptr : NULL;
+        }
+        pthread_mutex_unlock(&g_tbl_lock);
+        if (rctx == NULL || g_cl.clCreateImage == NULL) {
+            return srv_send_reply(cfd, hdr->opcode, hdr->req_id, CL_INVALID_OPERATION, NULL, 0u, -1);
+        }
+
+        struct mcl_image_format fmt = {
+            .image_channel_order = req->channel_order,
+            .image_channel_data_type = req->channel_data_type,
+        };
+        struct mcl_image_desc desc;
+        memset(&desc, 0, sizeof(desc));
+        desc.image_type = req->image_type;
+        desc.image_width = (size_t)req->width;
+        desc.image_height = (size_t)req->height;
+        desc.image_depth = (size_t)req->depth;
+        desc.image_array_size = (size_t)req->array_size;
+        desc.image_row_pitch = (size_t)req->row_pitch;
+        desc.image_slice_pitch = (size_t)req->slice_pitch;
+        desc.buffer = rbuf_mem;
+
+        const void *init_p = req->has_initial_data ? (body + sizeof(*req)) : NULL;
+        cl_mem_flags cflags = req->flags & ~(CL_MEM_USE_HOST_PTR | CL_MEM_COPY_HOST_PTR);
+        if (init_p != NULL) {
+            cflags |= CL_MEM_COPY_HOST_PTR;
+        }
+        cl_int st = CL_INVALID_OPERATION;
+        cl_mem rimg = g_cl.clCreateImage(rctx, cflags, &fmt, &desc, (void *)(uintptr_t)init_p, &st);
+        if (rimg == NULL || st != CL_SUCCESS) {
+            return srv_send_reply(cfd, hdr->opcode, hdr->req_id, st != CL_SUCCESS ? st : CL_MEM_OBJECT_ALLOCATION_FAILURE, NULL, 0u, -1);
+        }
+        pthread_mutex_lock(&g_tbl_lock);
+        uint64_t ih = mcl_alloc_session_handle_locked(MCL_HT_MEM, session_id, rimg);
+        pthread_mutex_unlock(&g_tbl_lock);
+        if (ih == 0ull) {
+            g_cl.clReleaseMemObject(rimg);
+            return srv_send_reply(cfd, hdr->opcode, hdr->req_id, CL_OUT_OF_HOST_MEMORY, NULL, 0u, -1);
+        }
+        struct mcl_handle_resp resp = { .handle = ih, .extra = 0ull };
+        return srv_send_reply(cfd, hdr->opcode, hdr->req_id, CL_SUCCESS, &resp, sizeof(resp), -1);
+    }
+
+    case MCL_OP_READ_IMAGE: {
+        if (len < sizeof(struct mcl_rw_image_req) || g_cl.clEnqueueReadImage == NULL) {
+            return srv_send_reply(cfd, hdr->opcode, hdr->req_id, CL_INVALID_OPERATION, NULL, 0u, -1);
+        }
+        const struct mcl_rw_image_req *req = (const struct mcl_rw_image_req *)body;
+        pthread_mutex_lock(&g_tbl_lock);
+        struct mcl_srv_slot *qs = mcl_lookup_slot_locked(req->queue_handle, MCL_HT_QUEUE);
+        struct mcl_srv_slot *is = mcl_lookup_slot_locked(req->image_handle, MCL_HT_MEM);
+        void *rq = (qs != NULL) ? qs->real_ptr : NULL;
+        void *ri = (is != NULL) ? is->real_ptr : NULL;
+        pthread_mutex_unlock(&g_tbl_lock);
+        if (rq == NULL || ri == NULL) {
+            return srv_send_reply(cfd, hdr->opcode, hdr->req_id, CL_INVALID_MEM_OBJECT, NULL, 0u, -1);
+        }
+        size_t elem_sz = 16u;
+        if (g_cl.clGetImageInfo != NULL) {
+            /* CL_IMAGE_ELEMENT_SIZE = 0x1111 */
+            size_t es = 0u;
+            if (g_cl.clGetImageInfo(ri, 0x1111u, sizeof(es), &es, NULL) == CL_SUCCESS && es > 0u) {
+                elem_sz = es;
+            }
+        }
+        size_t origin[3] = { (size_t)req->origin[0], (size_t)req->origin[1], (size_t)req->origin[2] };
+        size_t region[3] = { (size_t)req->region[0], (size_t)req->region[1], (size_t)req->region[2] };
+        size_t rp = (req->row_pitch != 0u) ? (size_t)req->row_pitch : (region[0] * elem_sz);
+        size_t sp = (req->slice_pitch != 0u) ? (size_t)req->slice_pitch : (rp * region[1]);
+        size_t dbytes = sp * region[2];
+        if (dbytes == 0u || dbytes > MALI_CL_MAX_PAYLOAD - sizeof(struct mcl_rw_buffer_resp)) {
+            return srv_send_reply(cfd, hdr->opcode, hdr->req_id, CL_INVALID_VALUE, NULL, 0u, -1);
+        }
+        size_t rsz = sizeof(struct mcl_rw_buffer_resp) + dbytes;
+        uint8_t *rbuf = (uint8_t *)calloc(1u, rsz);
+        if (rbuf == NULL) {
+            return srv_send_reply(cfd, hdr->opcode, hdr->req_id, CL_OUT_OF_HOST_MEMORY, NULL, 0u, -1);
+        }
+        struct mcl_rw_buffer_resp *resp = (struct mcl_rw_buffer_resp *)rbuf;
+        cl_event rev = NULL;
+        cl_int st = g_cl.clEnqueueReadImage(rq, ri, 1u, origin, region, rp, sp,
+                                            rbuf + sizeof(*resp), 0u, NULL,
+                                            req->want_event ? &rev : NULL);
+        if (st == CL_SUCCESS) {
+            resp->bytes = dbytes;
+            if (req->want_event && rev != NULL) {
+                pthread_mutex_lock(&g_tbl_lock);
+                resp->event_handle = mcl_alloc_session_handle_locked(MCL_HT_EVENT, session_id, rev);
+                pthread_mutex_unlock(&g_tbl_lock);
+                if (resp->event_handle == 0ull) g_cl.clReleaseEvent(rev);
+            }
+        }
+        int rc = srv_send_reply(cfd, hdr->opcode, hdr->req_id, st, rbuf,
+                                st == CL_SUCCESS ? (uint32_t)rsz : 0u, -1);
+        free(rbuf);
+        return rc;
+    }
+
+    case MCL_OP_WRITE_IMAGE: {
+        if (len < sizeof(struct mcl_rw_image_req) || g_cl.clEnqueueWriteImage == NULL) {
+            return srv_send_reply(cfd, hdr->opcode, hdr->req_id, CL_INVALID_OPERATION, NULL, 0u, -1);
+        }
+        const struct mcl_rw_image_req *req = (const struct mcl_rw_image_req *)body;
+        if (len < sizeof(*req) + (size_t)req->data_bytes) {
+            return srv_send_reply(cfd, hdr->opcode, hdr->req_id, CL_INVALID_VALUE, NULL, 0u, -1);
+        }
+        pthread_mutex_lock(&g_tbl_lock);
+        struct mcl_srv_slot *qs = mcl_lookup_slot_locked(req->queue_handle, MCL_HT_QUEUE);
+        struct mcl_srv_slot *is = mcl_lookup_slot_locked(req->image_handle, MCL_HT_MEM);
+        void *rq = (qs != NULL) ? qs->real_ptr : NULL;
+        void *ri = (is != NULL) ? is->real_ptr : NULL;
+        pthread_mutex_unlock(&g_tbl_lock);
+        if (rq == NULL || ri == NULL) {
+            return srv_send_reply(cfd, hdr->opcode, hdr->req_id, CL_INVALID_MEM_OBJECT, NULL, 0u, -1);
+        }
+        size_t origin[3] = { (size_t)req->origin[0], (size_t)req->origin[1], (size_t)req->origin[2] };
+        size_t region[3] = { (size_t)req->region[0], (size_t)req->region[1], (size_t)req->region[2] };
+        cl_event rev = NULL;
+        cl_int st = g_cl.clEnqueueWriteImage(rq, ri, 1u, origin, region,
+                                             (size_t)req->row_pitch, (size_t)req->slice_pitch,
+                                             body + sizeof(*req), 0u, NULL,
+                                             req->want_event ? &rev : NULL);
+        struct mcl_rw_buffer_resp resp = { .event_handle = 0ull, .bytes = req->data_bytes };
+        if (st == CL_SUCCESS && req->want_event && rev != NULL) {
+            pthread_mutex_lock(&g_tbl_lock);
+            resp.event_handle = mcl_alloc_session_handle_locked(MCL_HT_EVENT, session_id, rev);
+            pthread_mutex_unlock(&g_tbl_lock);
+            if (resp.event_handle == 0ull) g_cl.clReleaseEvent(rev);
+        }
+        return srv_send_reply(cfd, hdr->opcode, hdr->req_id, st, &resp, sizeof(resp), -1);
+    }
+
+    case MCL_OP_COPY_IMAGE:
+    case MCL_OP_COPY_BUFFER_IMAGE: {
+        if (len < sizeof(struct mcl_copy_image_req)) {
+            return srv_send_reply(cfd, hdr->opcode, hdr->req_id, CL_INVALID_VALUE, NULL, 0u, -1);
+        }
+        const struct mcl_copy_image_req *req = (const struct mcl_copy_image_req *)body;
+        pthread_mutex_lock(&g_tbl_lock);
+        struct mcl_srv_slot *qs = mcl_lookup_slot_locked(req->queue_handle, MCL_HT_QUEUE);
+        struct mcl_srv_slot *ss = mcl_lookup_slot_locked(req->src_handle, MCL_HT_MEM);
+        struct mcl_srv_slot *ds = mcl_lookup_slot_locked(req->dst_handle, MCL_HT_MEM);
+        void *rq = (qs != NULL) ? qs->real_ptr : NULL;
+        void *rsrc = (ss != NULL) ? ss->real_ptr : NULL;
+        void *rdst = (ds != NULL) ? ds->real_ptr : NULL;
+        pthread_mutex_unlock(&g_tbl_lock);
+        if (rq == NULL || rsrc == NULL || rdst == NULL) {
+            return srv_send_reply(cfd, hdr->opcode, hdr->req_id, CL_INVALID_MEM_OBJECT, NULL, 0u, -1);
+        }
+        size_t so[3] = { (size_t)req->src_origin[0], (size_t)req->src_origin[1], (size_t)req->src_origin[2] };
+        size_t dsto[3] = { (size_t)req->dst_origin[0], (size_t)req->dst_origin[1], (size_t)req->dst_origin[2] };
+        size_t reg[3] = { (size_t)req->region[0], (size_t)req->region[1], (size_t)req->region[2] };
+        cl_event rev = NULL;
+        cl_int st = CL_INVALID_OPERATION;
+        if (req->sub_op == 0u && g_cl.clEnqueueCopyImage != NULL) {
+            st = g_cl.clEnqueueCopyImage(rq, rsrc, rdst, so, dsto, reg, 0u, NULL, req->want_event ? &rev : NULL);
+        } else if (req->sub_op == 1u && g_cl.clEnqueueCopyBufferToImage != NULL) {
+            st = g_cl.clEnqueueCopyBufferToImage(rq, rsrc, rdst, (size_t)req->offset, dsto, reg, 0u, NULL, req->want_event ? &rev : NULL);
+        } else if (req->sub_op == 2u && g_cl.clEnqueueCopyImageToBuffer != NULL) {
+            st = g_cl.clEnqueueCopyImageToBuffer(rq, rsrc, rdst, so, reg, (size_t)req->offset, 0u, NULL, req->want_event ? &rev : NULL);
+        }
+        struct mcl_handle_resp resp = { .handle = 0ull, .extra = 0ull };
+        if (st == CL_SUCCESS && req->want_event && rev != NULL) {
+            pthread_mutex_lock(&g_tbl_lock);
+            resp.handle = mcl_alloc_session_handle_locked(MCL_HT_EVENT, session_id, rev);
+            pthread_mutex_unlock(&g_tbl_lock);
+            if (resp.handle == 0ull) g_cl.clReleaseEvent(rev);
+        }
+        return srv_send_reply(cfd, hdr->opcode, hdr->req_id, st, &resp, sizeof(resp), -1);
+    }
+
+    case MCL_OP_FILL_IMAGE: {
+        if (len < sizeof(struct mcl_fill_image_req) || g_cl.clEnqueueFillImage == NULL) {
+            return srv_send_reply(cfd, hdr->opcode, hdr->req_id, CL_INVALID_OPERATION, NULL, 0u, -1);
+        }
+        const struct mcl_fill_image_req *req = (const struct mcl_fill_image_req *)body;
+        pthread_mutex_lock(&g_tbl_lock);
+        struct mcl_srv_slot *qs = mcl_lookup_slot_locked(req->queue_handle, MCL_HT_QUEUE);
+        struct mcl_srv_slot *is = mcl_lookup_slot_locked(req->image_handle, MCL_HT_MEM);
+        void *rq = (qs != NULL) ? qs->real_ptr : NULL;
+        void *ri = (is != NULL) ? is->real_ptr : NULL;
+        pthread_mutex_unlock(&g_tbl_lock);
+        if (rq == NULL || ri == NULL) {
+            return srv_send_reply(cfd, hdr->opcode, hdr->req_id, CL_INVALID_MEM_OBJECT, NULL, 0u, -1);
+        }
+        size_t org[3] = { (size_t)req->origin[0], (size_t)req->origin[1], (size_t)req->origin[2] };
+        size_t reg[3] = { (size_t)req->region[0], (size_t)req->region[1], (size_t)req->region[2] };
+        cl_event rev = NULL;
+        cl_int st = g_cl.clEnqueueFillImage(rq, ri, req->fill_color, org, reg, 0u, NULL, req->want_event ? &rev : NULL);
+        struct mcl_handle_resp resp = { .handle = 0ull, .extra = 0ull };
+        if (st == CL_SUCCESS && req->want_event && rev != NULL) {
+            pthread_mutex_lock(&g_tbl_lock);
+            resp.handle = mcl_alloc_session_handle_locked(MCL_HT_EVENT, session_id, rev);
+            pthread_mutex_unlock(&g_tbl_lock);
+            if (resp.handle == 0ull) g_cl.clReleaseEvent(rev);
+        }
+        return srv_send_reply(cfd, hdr->opcode, hdr->req_id, st, &resp, sizeof(resp), -1);
+    }
+
+    case MCL_OP_CREATE_PROGRAM_SOURCE: {
+        if (len < sizeof(struct mcl_create_prog_src_req)) {
+            return srv_send_reply(cfd, hdr->opcode, hdr->req_id, CL_INVALID_VALUE, NULL, 0u, -1);
+        }
+        const struct mcl_create_prog_src_req *req = (const struct mcl_create_prog_src_req *)body;
+        if (len < sizeof(*req) + (size_t)req->total_len) {
+            return srv_send_reply(cfd, hdr->opcode, hdr->req_id, CL_INVALID_VALUE, NULL, 0u, -1);
+        }
+        pthread_mutex_lock(&g_tbl_lock);
+        struct mcl_srv_slot *cs = mcl_lookup_slot_locked(req->ctx_handle, MCL_HT_CONTEXT);
+        void *rctx = (cs != NULL) ? cs->real_ptr : NULL;
+        pthread_mutex_unlock(&g_tbl_lock);
+        if (rctx == NULL) {
+            return srv_send_reply(cfd, hdr->opcode, hdr->req_id, CL_INVALID_CONTEXT, NULL, 0u, -1);
+        }
+        const char *src_ptr = (const char *)(body + sizeof(*req));
+        size_t slen = (size_t)req->total_len;
+        cl_int st = CL_INVALID_OPERATION;
+        cl_program rp = g_cl.clCreateProgramWithSource(rctx, 1u, &src_ptr, &slen, &st);
+        if (rp == NULL || st != CL_SUCCESS) {
+            return srv_send_reply(cfd, hdr->opcode, hdr->req_id, st != CL_SUCCESS ? st : CL_INVALID_PROGRAM, NULL, 0u, -1);
+        }
+        pthread_mutex_lock(&g_tbl_lock);
+        uint64_t ph = mcl_alloc_session_handle_locked(MCL_HT_PROGRAM, session_id, rp);
+        pthread_mutex_unlock(&g_tbl_lock);
+        if (ph == 0ull) {
+            g_cl.clReleaseProgram(rp);
+            return srv_send_reply(cfd, hdr->opcode, hdr->req_id, CL_OUT_OF_HOST_MEMORY, NULL, 0u, -1);
+        }
+        struct mcl_handle_resp resp = { .handle = ph, .extra = 0ull };
+        return srv_send_reply(cfd, hdr->opcode, hdr->req_id, CL_SUCCESS, &resp, sizeof(resp), -1);
+    }
+
+    case MCL_OP_CREATE_PROGRAM_BINARY: {
+        if (len < sizeof(struct mcl_create_prog_bin_req)) {
+            return srv_send_reply(cfd, hdr->opcode, hdr->req_id, CL_INVALID_VALUE, NULL, 0u, -1);
+        }
+        const struct mcl_create_prog_bin_req *req = (const struct mcl_create_prog_bin_req *)body;
+        if (len < sizeof(*req) + (size_t)req->bin_len) {
+            return srv_send_reply(cfd, hdr->opcode, hdr->req_id, CL_INVALID_VALUE, NULL, 0u, -1);
+        }
+        pthread_mutex_lock(&g_tbl_lock);
+        struct mcl_srv_slot *cs = mcl_lookup_slot_locked(req->ctx_handle, MCL_HT_CONTEXT);
+        struct mcl_srv_slot *ds = mcl_lookup_slot_locked(req->dev_handle, MCL_HT_DEVICE);
+        void *rctx = (cs != NULL) ? cs->real_ptr : NULL;
+        void *rdev = (ds != NULL) ? ds->real_ptr : NULL;
+        pthread_mutex_unlock(&g_tbl_lock);
+        if (rctx == NULL || rdev == NULL) {
+            return srv_send_reply(cfd, hdr->opcode, hdr->req_id, CL_INVALID_CONTEXT, NULL, 0u, -1);
+        }
+        const unsigned char *bptr = body + sizeof(*req);
+        size_t blen = (size_t)req->bin_len;
+        cl_int bstat = CL_SUCCESS;
+        cl_int st = CL_INVALID_OPERATION;
+        cl_device_id dlist[1] = { rdev };
+        cl_program rp = g_cl.clCreateProgramWithBinary(rctx, 1u, dlist, &blen, &bptr, &bstat, &st);
+        if (rp == NULL || st != CL_SUCCESS) {
+            return srv_send_reply(cfd, hdr->opcode, hdr->req_id, st != CL_SUCCESS ? st : CL_INVALID_BINARY, NULL, 0u, -1);
+        }
+        pthread_mutex_lock(&g_tbl_lock);
+        uint64_t ph = mcl_alloc_session_handle_locked(MCL_HT_PROGRAM, session_id, rp);
+        pthread_mutex_unlock(&g_tbl_lock);
+        if (ph == 0ull) {
+            g_cl.clReleaseProgram(rp);
+            return srv_send_reply(cfd, hdr->opcode, hdr->req_id, CL_OUT_OF_HOST_MEMORY, NULL, 0u, -1);
+        }
+        struct mcl_handle_resp resp = { .handle = ph, .extra = (uint64_t)(uint32_t)bstat };
+        return srv_send_reply(cfd, hdr->opcode, hdr->req_id, CL_SUCCESS, &resp, sizeof(resp), -1);
+    }
+
+    case MCL_OP_BUILD_PROGRAM: {
+        if (len < sizeof(struct mcl_build_prog_req)) {
+            return srv_send_reply(cfd, hdr->opcode, hdr->req_id, CL_INVALID_VALUE, NULL, 0u, -1);
+        }
+        const struct mcl_build_prog_req *req = (const struct mcl_build_prog_req *)body;
+        if (req->num_devices > 16u ||
+            len < sizeof(*req) + (size_t)req->num_devices * sizeof(uint64_t) + req->options_len ||
+            req->options_len == 0u) {
+            return srv_send_reply(cfd, hdr->opcode, hdr->req_id, CL_INVALID_VALUE, NULL, 0u, -1);
+        }
+        const uint64_t *dh = (const uint64_t *)(body + sizeof(*req));
+        cl_device_id rdevs[16];
+        pthread_mutex_lock(&g_tbl_lock);
+        struct mcl_srv_slot *ps = mcl_lookup_slot_locked(req->prog_handle, MCL_HT_PROGRAM);
+        void *rprog = (ps != NULL) ? ps->real_ptr : NULL;
+        for (uint32_t i = 0; i < req->num_devices && rprog != NULL; i++) {
+            struct mcl_srv_slot *ds = mcl_lookup_slot_locked(dh[i], MCL_HT_DEVICE);
+            if (ds == NULL) {
+                pthread_mutex_unlock(&g_tbl_lock);
+                return srv_send_reply(cfd, hdr->opcode, hdr->req_id, CL_INVALID_DEVICE, NULL, 0u, -1);
+            }
+            rdevs[i] = ds->real_ptr;
+        }
+        pthread_mutex_unlock(&g_tbl_lock);
+        if (rprog == NULL) {
+            return srv_send_reply(cfd, hdr->opcode, hdr->req_id, CL_INVALID_PROGRAM, NULL, 0u, -1);
+        }
+        const char *opts = (const char *)(body + sizeof(*req) + (size_t)req->num_devices * sizeof(uint64_t));
+        if (opts[req->options_len - 1u] != '\0') {
+            return srv_send_reply(cfd, hdr->opcode, hdr->req_id, CL_INVALID_BUILD_OPTIONS, NULL, 0u, -1);
+        }
+        cl_int st = g_cl.clBuildProgram(rprog, req->num_devices,
+                                        req->num_devices > 0u ? rdevs : NULL,
+                                        opts[0] ? opts : NULL, NULL, NULL);
+        return srv_send_reply(cfd, hdr->opcode, hdr->req_id, st, NULL, 0u, -1);
+    }
+
+    case MCL_OP_CREATE_KERNEL: {
+        if (len < sizeof(struct mcl_create_kernel_req)) {
+            return srv_send_reply(cfd, hdr->opcode, hdr->req_id, CL_INVALID_VALUE, NULL, 0u, -1);
+        }
+        const struct mcl_create_kernel_req *req = (const struct mcl_create_kernel_req *)body;
+        if (req->name_len == 0u || len < sizeof(*req) + req->name_len) {
+            return srv_send_reply(cfd, hdr->opcode, hdr->req_id, CL_INVALID_VALUE, NULL, 0u, -1);
+        }
+        const char *kname = (const char *)(body + sizeof(*req));
+        if (kname[req->name_len - 1u] != '\0') {
+            return srv_send_reply(cfd, hdr->opcode, hdr->req_id, CL_INVALID_KERNEL_NAME, NULL, 0u, -1);
+        }
+        pthread_mutex_lock(&g_tbl_lock);
+        struct mcl_srv_slot *ps = mcl_lookup_slot_locked(req->prog_handle, MCL_HT_PROGRAM);
+        void *rprog = (ps != NULL) ? ps->real_ptr : NULL;
+        pthread_mutex_unlock(&g_tbl_lock);
+        if (rprog == NULL) {
+            return srv_send_reply(cfd, hdr->opcode, hdr->req_id, CL_INVALID_PROGRAM, NULL, 0u, -1);
+        }
+        cl_int st = CL_INVALID_OPERATION;
+        cl_kernel rk = g_cl.clCreateKernel(rprog, kname, &st);
+        if (rk == NULL || st != CL_SUCCESS) {
+            return srv_send_reply(cfd, hdr->opcode, hdr->req_id, st != CL_SUCCESS ? st : CL_INVALID_KERNEL_NAME, NULL, 0u, -1);
+        }
+        pthread_mutex_lock(&g_tbl_lock);
+        uint64_t kh = mcl_alloc_session_handle_locked(MCL_HT_KERNEL, session_id, rk);
+        pthread_mutex_unlock(&g_tbl_lock);
+        if (kh == 0ull) {
+            g_cl.clReleaseKernel(rk);
+            return srv_send_reply(cfd, hdr->opcode, hdr->req_id, CL_OUT_OF_HOST_MEMORY, NULL, 0u, -1);
+        }
+        struct mcl_handle_resp resp = { .handle = kh, .extra = 0ull };
+        return srv_send_reply(cfd, hdr->opcode, hdr->req_id, CL_SUCCESS, &resp, sizeof(resp), -1);
+    }
+
+    case MCL_OP_SET_KERNEL_ARG: {
+        if (len < sizeof(struct mcl_set_kernel_arg_req)) {
+            return srv_send_reply(cfd, hdr->opcode, hdr->req_id, CL_INVALID_VALUE, NULL, 0u, -1);
+        }
+        const struct mcl_set_kernel_arg_req *req = (const struct mcl_set_kernel_arg_req *)body;
+        pthread_mutex_lock(&g_tbl_lock);
+        struct mcl_srv_slot *ks = mcl_lookup_slot_locked(req->kernel_handle, MCL_HT_KERNEL);
+        void *rk = (ks != NULL) ? ks->real_ptr : NULL;
+        void *rmem = NULL;
+        if (req->arg_kind == 1u) {
+            if (len < sizeof(*req) + sizeof(uint64_t)) {
+                pthread_mutex_unlock(&g_tbl_lock);
+                return srv_send_reply(cfd, hdr->opcode, hdr->req_id, CL_INVALID_ARG_VALUE, NULL, 0u, -1);
+            }
+            uint64_t mh = 0ull;
+            memcpy(&mh, body + sizeof(*req), sizeof(uint64_t));
+            struct mcl_srv_slot *ms = mcl_lookup_slot_locked(mh, MCL_HT_MEM);
+            rmem = (ms != NULL) ? ms->real_ptr : NULL;
+            if (rmem == NULL) {
+                pthread_mutex_unlock(&g_tbl_lock);
+                return srv_send_reply(cfd, hdr->opcode, hdr->req_id, CL_INVALID_MEM_OBJECT, NULL, 0u, -1);
+            }
+        }
+        pthread_mutex_unlock(&g_tbl_lock);
+        if (rk == NULL) {
+            return srv_send_reply(cfd, hdr->opcode, hdr->req_id, CL_INVALID_KERNEL, NULL, 0u, -1);
+        }
+
+        cl_int st = CL_INVALID_OPERATION;
+        if (req->arg_kind == 2u) {
+            st = g_cl.clSetKernelArg(rk, req->arg_index, (size_t)req->arg_size, NULL);
+        } else if (req->arg_kind == 1u) {
+            st = g_cl.clSetKernelArg(rk, req->arg_index, sizeof(cl_mem), &rmem);
+        } else {
+            if (len < sizeof(*req) + (size_t)req->arg_size) {
+                return srv_send_reply(cfd, hdr->opcode, hdr->req_id, CL_INVALID_ARG_SIZE, NULL, 0u, -1);
+            }
+            st = g_cl.clSetKernelArg(rk, req->arg_index, (size_t)req->arg_size, body + sizeof(*req));
+        }
+        return srv_send_reply(cfd, hdr->opcode, hdr->req_id, st, NULL, 0u, -1);
+    }
+
+    case MCL_OP_ENQUEUE_NDRANGE_KERNEL: {
+        if (len < sizeof(struct mcl_ndrange_req)) {
+            return srv_send_reply(cfd, hdr->opcode, hdr->req_id, CL_INVALID_VALUE, NULL, 0u, -1);
+        }
+        const struct mcl_ndrange_req *req = (const struct mcl_ndrange_req *)body;
+        if (req->work_dim < 1u || req->work_dim > 3u || req->num_wait_events > 64u ||
+            len < sizeof(*req) + (size_t)req->num_wait_events * sizeof(uint64_t)) {
+            return srv_send_reply(cfd, hdr->opcode, hdr->req_id, CL_INVALID_VALUE, NULL, 0u, -1);
+        }
+        const uint64_t *ev_h = (const uint64_t *)(body + sizeof(*req));
+        cl_event wait_evs[64];
+
+        pthread_mutex_lock(&g_tbl_lock);
+        struct mcl_srv_slot *qs = mcl_lookup_slot_locked(req->queue_handle, MCL_HT_QUEUE);
+        struct mcl_srv_slot *ks = mcl_lookup_slot_locked(req->kernel_handle, MCL_HT_KERNEL);
+        void *rq = (qs != NULL) ? qs->real_ptr : NULL;
+        void *rk = (ks != NULL) ? ks->real_ptr : NULL;
+        for (uint32_t i = 0; i < req->num_wait_events && rq != NULL && rk != NULL; i++) {
+            struct mcl_srv_slot *es = mcl_lookup_slot_locked(ev_h[i], MCL_HT_EVENT);
+            if (es == NULL) {
+                pthread_mutex_unlock(&g_tbl_lock);
+                return srv_send_reply(cfd, hdr->opcode, hdr->req_id, CL_INVALID_EVENT, NULL, 0u, -1);
+            }
+            wait_evs[i] = es->real_ptr;
+        }
+        pthread_mutex_unlock(&g_tbl_lock);
+        if (rq == NULL || rk == NULL) {
+            return srv_send_reply(cfd, hdr->opcode, hdr->req_id, CL_INVALID_KERNEL, NULL, 0u, -1);
+        }
+
+        size_t gwo[3] = { (size_t)req->global_work_offset[0], (size_t)req->global_work_offset[1], (size_t)req->global_work_offset[2] };
+        size_t gws[3] = { (size_t)req->global_work_size[0], (size_t)req->global_work_size[1], (size_t)req->global_work_size[2] };
+        size_t lws[3] = { (size_t)req->local_work_size[0], (size_t)req->local_work_size[1], (size_t)req->local_work_size[2] };
+        cl_event rev = NULL;
+        cl_int st = g_cl.clEnqueueNDRangeKernel(rq, rk, req->work_dim,
+                                                req->has_global_offset ? gwo : NULL,
+                                                gws,
+                                                req->has_local_size ? lws : NULL,
+                                                req->num_wait_events,
+                                                req->num_wait_events ? wait_evs : NULL,
+                                                req->want_event ? &rev : NULL);
+        struct mcl_handle_resp resp = { .handle = 0ull, .extra = 0ull };
+        if (st == CL_SUCCESS && req->want_event && rev != NULL) {
+            pthread_mutex_lock(&g_tbl_lock);
+            resp.handle = mcl_alloc_session_handle_locked(MCL_HT_EVENT, session_id, rev);
+            pthread_mutex_unlock(&g_tbl_lock);
+            if (resp.handle == 0ull) g_cl.clReleaseEvent(rev);
+        }
+        return srv_send_reply(cfd, hdr->opcode, hdr->req_id, st, &resp, sizeof(resp), -1);
+    }
+
+    case MCL_OP_WAIT_FOR_EVENTS: {
+        uint32_t nevs = len / (uint32_t)sizeof(uint64_t);
+        if (nevs == 0u || nevs > 64u || len != nevs * sizeof(uint64_t)) {
+            return srv_send_reply(cfd, hdr->opcode, hdr->req_id, CL_INVALID_VALUE, NULL, 0u, -1);
+        }
+        const uint64_t *eh = (const uint64_t *)body;
+        cl_event revs[64];
+        pthread_mutex_lock(&g_tbl_lock);
+        for (uint32_t i = 0; i < nevs; i++) {
+            struct mcl_srv_slot *es = mcl_lookup_slot_locked(eh[i], MCL_HT_EVENT);
+            if (es == NULL) {
+                pthread_mutex_unlock(&g_tbl_lock);
+                return srv_send_reply(cfd, hdr->opcode, hdr->req_id, CL_INVALID_EVENT, NULL, 0u, -1);
+            }
+            revs[i] = es->real_ptr;
+        }
+        pthread_mutex_unlock(&g_tbl_lock);
+        cl_int st = g_cl.clWaitForEvents(nevs, revs);
+        return srv_send_reply(cfd, hdr->opcode, hdr->req_id, st, NULL, 0u, -1);
+    }
+
+    default:
+        return srv_send_reply(cfd, hdr->opcode, hdr->req_id, CL_INVALID_OPERATION, NULL, 0u, -1);
+    }
+}
+
+#define MCL_MAX_WORKERS 128
+
+static int g_active_cfds[MCL_MAX_WORKERS];
+
+struct mcl_session_arg {
+    int      cfd;
+    uint32_t session_id;
+    int      worker_slot;
+};
+
+static void *mcl_session_worker(void *arg)
+{
+    struct mcl_session_arg *sa = (struct mcl_session_arg *)arg;
+    int cfd = sa->cfd;
+    uint32_t session_id = sa->session_id;
+    int wslot = sa->worker_slot;
+    free(sa);
+
+    while (!__atomic_load_n(&g_stop_flag, __ATOMIC_RELAXED)) {
+        struct mcl_rpc_hdr hdr;
+        int rfd = -1;
+        if (srv_recv_all(cfd, &hdr, sizeof(hdr), &rfd) != 0) {
+            if (rfd >= 0) close(rfd);
+            break;
+        }
+        if (hdr.magic != MALI_CL_RPC_MAGIC || hdr.version != MALI_CL_RPC_VERSION ||
+            hdr.payload_len > MALI_CL_MAX_PAYLOAD) {
+            if (rfd >= 0) close(rfd);
+            break;
+        }
+        uint8_t *body = NULL;
+        if (hdr.payload_len > 0u) {
+            body = (uint8_t *)malloc(hdr.payload_len);
+            if (body == NULL) {
+                if (rfd >= 0) close(rfd);
+                break;
+            }
+            if (srv_recv_all(cfd, body, hdr.payload_len, (rfd < 0) ? &rfd : NULL) != 0) {
+                free(body);
+                if (rfd >= 0) close(rfd);
+                break;
+            }
+        }
+
+        int rc = srv_handle_request(cfd, session_id, &hdr, body, rfd);
+        if (rfd >= 0) {
+            close(rfd);
+        }
+        free(body);
+        if (rc != 0) {
+            break;
+        }
+    }
+
+    pthread_mutex_lock(&g_tbl_lock);
+    if (wslot >= 0 && wslot < MCL_MAX_WORKERS) {
+        g_active_cfds[wslot] = -1;
+    }
+    pthread_mutex_unlock(&g_tbl_lock);
+    close(cfd);
+    mcl_reap_session(session_id);
+    return NULL;
+}
+
+int main(int argc, char **argv)
+{
+    const char *sock_path = NULL;
+    const char *blob_path = NULL;
+    uint32_t max_clients = 0u;
+
+    for (int i = 1; i < argc; i++) {
+        if (strcmp(argv[i], "--version") == 0) {
+            printf("dijun_mali_cl_daemon tag=%s\n", MCL_DAEMON_TAG);
+            return 0;
+        } else if (strcmp(argv[i], "--socket") == 0 && i + 1 < argc) {
+            sock_path = argv[++i];
+        } else if (strcmp(argv[i], "--blob") == 0 && i + 1 < argc) {
+            blob_path = argv[++i];
+        } else if (strcmp(argv[i], "--max-clients") == 0 && i + 1 < argc) {
+            long v = strtol(argv[++i], NULL, 10);
+            if (v > 0 && v < 100000) {
+                max_clients = (uint32_t)v;
+            }
+        }
+    }
+
+    if (sock_path == NULL) {
+        sock_path = getenv("DIJUN_MALI_CL_SOCK");
+    }
+    if (sock_path == NULL || sock_path[0] == '\0') {
+        sock_path = MALI_CL_DEFAULT_SOCK;
+    }
+
+    struct sigaction sa;
+    memset(&sa, 0, sizeof(sa));
+    sa.sa_handler = mcl_sig_handler;
+    (void)sigaction(SIGINT, &sa, NULL);
+    (void)sigaction(SIGTERM, &sa, NULL);
+    signal(SIGPIPE, SIG_IGN);
+
+    if (mcl_load_mali_driver(blob_path) != 0) {
+        return 2;
+    }
+
+    struct sockaddr_un addr;
+    memset(&addr, 0, sizeof(addr));
+    addr.sun_family = AF_UNIX;
+    size_t slen = strlen(sock_path);
+    if (slen >= sizeof(addr.sun_path)) {
+        fprintf(stderr, "mali_cl_daemon: socket path too long\n");
+        return 3;
+    }
+    memcpy(addr.sun_path, sock_path, slen + 1u);
+
+    int lfd = socket(AF_UNIX, SOCK_STREAM | SOCK_CLOEXEC, 0);
+    if (lfd < 0) {
+        fprintf(stderr, "mali_cl_daemon: socket() failed: %s\n", strerror(errno));
+        return 4;
+    }
+    (void)unlink(sock_path);
+    if (bind(lfd, (const struct sockaddr *)&addr, (socklen_t)sizeof(addr)) != 0) {
+        fprintf(stderr, "mali_cl_daemon: bind(%s) failed: %s\n", sock_path, strerror(errno));
+        close(lfd);
+        return 5;
+    }
+    (void)chmod(sock_path, 0666);
+    if (listen(lfd, 32) != 0) {
+        fprintf(stderr, "mali_cl_daemon: listen() failed: %s\n", strerror(errno));
+        close(lfd);
+        (void)unlink(sock_path);
+        return 6;
+    }
+
+    for (int i = 0; i < MCL_MAX_WORKERS; i++) {
+        g_active_cfds[i] = -1;
+    }
+
+    pthread_t joined_threads[MCL_MAX_WORKERS];
+    size_t joined_cnt = 0u;
+    uint32_t next_session = 1u;
+    uint32_t accepted_total = 0u;
+
+    while (!__atomic_load_n(&g_stop_flag, __ATOMIC_RELAXED)) {
+        if (max_clients > 0u && accepted_total >= max_clients) {
+            break;
+        }
+        struct pollfd pfd;
+        pfd.fd = lfd;
+        pfd.events = POLLIN;
+        pfd.revents = 0;
+        int pr = poll(&pfd, 1, 30);
+        if (pr <= 0) {
+            continue;
+        }
+        if ((pfd.revents & POLLIN) == 0) {
+            continue;
+        }
+
+        int cfd = accept4(lfd, NULL, NULL, SOCK_CLOEXEC);
+        if (cfd < 0) {
+            continue;
+        }
+
+        int wslot = -1;
+        pthread_mutex_lock(&g_tbl_lock);
+        for (int i = 0; i < MCL_MAX_WORKERS; i++) {
+            if (g_active_cfds[i] < 0) {
+                g_active_cfds[i] = cfd;
+                wslot = i;
+                break;
+            }
+        }
+        pthread_mutex_unlock(&g_tbl_lock);
+
+        struct mcl_session_arg *sarg = (struct mcl_session_arg *)calloc(1u, sizeof(*sarg));
+        if (sarg == NULL) {
+            if (wslot >= 0) {
+                pthread_mutex_lock(&g_tbl_lock);
+                g_active_cfds[wslot] = -1;
+                pthread_mutex_unlock(&g_tbl_lock);
+            }
+            close(cfd);
+            continue;
+        }
+        sarg->cfd = cfd;
+        sarg->session_id = next_session++;
+        sarg->worker_slot = wslot;
+        if (next_session == 0u) {
+            next_session = 1u;
+        }
+
+        pthread_t th;
+        pthread_attr_t attr;
+        pthread_attr_init(&attr);
+        int joinable = (max_clients > 0u && joined_cnt < MCL_MAX_WORKERS) ? 1 : 0;
+        if (!joinable) {
+            pthread_attr_setdetachstate(&attr, PTHREAD_CREATE_DETACHED);
+        }
+        if (pthread_create(&th, &attr, mcl_session_worker, sarg) != 0) {
+            pthread_attr_destroy(&attr);
+            if (wslot >= 0) {
+                pthread_mutex_lock(&g_tbl_lock);
+                g_active_cfds[wslot] = -1;
+                pthread_mutex_unlock(&g_tbl_lock);
+            }
+            close(cfd);
+            free(sarg);
+            continue;
+        }
+        pthread_attr_destroy(&attr);
+        if (joinable) {
+            joined_threads[joined_cnt++] = th;
+        }
+        accepted_total++;
+    }
+
+    close(lfd);
+    (void)unlink(sock_path);
+
+    if (__atomic_load_n(&g_stop_flag, __ATOMIC_RELAXED)) {
+        pthread_mutex_lock(&g_tbl_lock);
+        for (int i = 0; i < MCL_MAX_WORKERS; i++) {
+            if (g_active_cfds[i] >= 0) {
+                (void)shutdown(g_active_cfds[i], SHUT_RDWR);
+            }
+        }
+        pthread_mutex_unlock(&g_tbl_lock);
+    }
+
+    for (size_t i = 0; i < joined_cnt; i++) {
+        (void)pthread_join(joined_threads[i], NULL);
+    }
+    if (g_cl.dma_heap_fd >= 0) {
+        close(g_cl.dma_heap_fd);
+        g_cl.dma_heap_fd = -1;
+    }
+    if (g_cl.dl_handle != NULL) {
+        dlclose(g_cl.dl_handle);
+        g_cl.dl_handle = NULL;
+    }
+    while (g_cl.preload_count > 0u) {
+        g_cl.preload_count--;
+        if (g_cl.preload_handles[g_cl.preload_count] != NULL) {
+            dlclose(g_cl.preload_handles[g_cl.preload_count]);
+            g_cl.preload_handles[g_cl.preload_count] = NULL;
+        }
+    }
+    return 0;
+}

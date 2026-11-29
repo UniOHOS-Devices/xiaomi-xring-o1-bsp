@@ -1,0 +1,514 @@
+RGED DELTA: w49_t4_bh18_mrcb <<<
+;; ============================================================================
+;; Wave 4.9 Track 4 (w49-t4-net-loc-enf) Unified SELinux Surgical Delta
+;; Baseline: vendor_common.v21_r3.cil (SHA-256: 8cb8ec2a..., policy.31: bcf3e6ad...)
+;;
+;; Converges:
+;;   Part A: Bug-Hunt #18 Coldboot Step 6d (HUKS SA 3510 + UserAuth/PinAuth +
+;;           Sidecar MiTEE sc_hw_ctl) & Auth VDI Diag Parity under Enforcing=1
+;;   Part B: MRC-B Persistent `/data/vendor/dijun` (`dijun_sidecar_data_file`)
+;;           Least-Privilege Closure for HDI Hosts & Event-Driven Vendor Daemons
+;;   Part C: W49-T4 Pure-IPv6 `wwan1` (`/proc/net/if_inet6`, `/proc/net/ipv6_route`,
+;;           `sysfs_net_40`) & Offline `nl80211` Scan Harvest (`dijun_gnss_bridge`)
+;;
+;; Hard Invariants:
+;;   - Zero new domains / zero new type declarations (new_domains == 0)
+;;   - Normal policy.31 neverallow count: 379 -> 379 (+0)
+;;   - Developer policy neverallow count: 653 -> 653 (+0)
+;;   - Consumer policy.31 `sh` boundary 100% untouched
+;; ============================================================================
+
+;; --- Part A: Bug-Hunt #18 Surgical Closure (37 verified rules) ---
+
+;; A1. dijun_selinux_probe (dijun_m4_coldboot.sh): musl runtime, /proc/self, & sys_prod/etc traversal
+(allow dijun_selinux_probe dev_parameters_file_40 (file (read open map getattr)))
+(allow dijun_selinux_probe system_etc_musl_file_40 (file (read open map getattr)))
+(allow dijun_selinux_probe sys_prod_file_40 (dir (search open read getattr)))
+(allow dijun_selinux_probe sys_prod_file_40 (file (read open map getattr)))
+(allow dijun_selinux_probe sys_prod_file_40 (lnk_file (read getattr)))
+(allow dijun_selinux_probe self (dir (search open read getattr)))
+(allow dijun_selinux_probe self (file (read open getattr write)))
+(allow dijun_selinux_probe self (lnk_file (read getattr)))
+
+;; A2. dijun_selinux_probe: `param set ohos.ctl.stop/start` (Step 6d huks_service / pin_auth_host / user_auth_host / useriam)
+(allow dijun_selinux_probe servicectrl_param_40 (parameter_service (set)))
+(allow dijun_selinux_probe startup_param_40 (parameter_service (set)))
+(allow dijun_selinux_probe ohos_param_40 (parameter_service (set)))
+
+;; A3. dijun_selinux_probe -> /vendor/bin/sc_hw_ctl start-hals (Step 6d-pre MiTEE KeyMint V3 & Gatekeeper)
+(allow dijun_selinux_probe self (bpf (map_create map_read map_write prog_load prog_run)))
+(allow dijun_selinux_probe dijun_sidecar_tmpfs (dir (search open read getattr)))
+(allow dijun_selinux_probe dijun_sidecar_tmpfs (sock_file (write open getattr)))
+(allow dijun_selinux_probe dijun_sidecar_init (unix_stream_socket (connectto read write getattr getopt setopt)))
+(allow dijun_selinux_probe self (process (setexec)))
+(allow dijun_selinux_probe dijun_sidecar_tee (process (transition dyntransition siginh rlimitinh noatsecure)))
+(allow dijun_sidecar_tee dijun_sidecar_exec (file (entrypoint read open getattr map execute)))
+(allow dijun_sidecar_tee vendor_file_40 (file (entrypoint read open getattr map execute)))
+(allow dijun_sidecar_tee vendor_bin_file_40 (file (entrypoint read open getattr map execute)))
+(allow dijun_sidecar_tee dijun_sidecar_data_file (file (entrypoint read open getattr map execute)))
+
+;; A4. Auth VDI diagnostic log (/data/vendor/userauth_diag.log) zero-AVC parity under Enforcing=1
+(allow user_auth_host_40 data_vendor_40 (dir (search getattr open read)))
+(allow user_auth_host_40 data_vendor_40 (file (open read write append getattr lock)))
+(allow pin_auth_host_40 data_vendor_40 (dir (search getattr open read)))
+(allow pin_auth_host_40 data_vendor_40 (file (open read write append getattr lock)))
+
+;; --- Part B: MRC-B Persistent `dijun_sidecar_data_file` (`/data/vendor/dijun`) Closure ---
+
+;; B1. HDI hosts reading `/data/vendor/dijun/{display_hdr.conf,dpu_afbc.conf,smart_aod.state,audio_profile.conf,...}`
+;;     Strictly minimal read-only + directory search (zero write/execute granted to HDI hosts)
+(allow composer_host_40 dijun_sidecar_data_file (dir (getattr open read search)))
+(allow composer_host_40 dijun_sidecar_data_file (file (getattr map open read)))
+(allow composer_host_40 dijun_sidecar_data_file (lnk_file (getattr read)))
+(allow power_host_40 dijun_sidecar_data_file (dir (getattr open read search)))
+(allow power_host_40 dijun_sidecar_data_file (file (getattr map open read)))
+(allow power_host_40 dijun_sidecar_data_file (lnk_file (getattr read)))
+(allow allocator_host_40 dijun_sidecar_data_file (dir (getattr open read search)))
+(allow allocator_host_40 dijun_sidecar_data_file (file (getattr map open read)))
+(allow allocator_host_40 dijun_sidecar_data_file (lnk_file (getattr read)))
+(allow sensor_host_40 dijun_sidecar_data_file (dir (getattr open read search)))
+(allow sensor_host_40 dijun_sidecar_data_file (file (getattr map open read)))
+(allow vibrator_host_40 dijun_sidecar_data_file (dir (getattr open read search)))
+(allow vibrator_host_40 dijun_sidecar_data_file (file (getattr map open read)))
+(allow audio_host_40 dijun_sidecar_data_file (dir (getattr open read search)))
+(allow audio_host_40 dijun_sidecar_data_file (file (getattr map open read)))
+(allow location_host_40 dijun_sidecar_data_file (dir (getattr open read search)))
+(allow location_host_40 dijun_sidecar_data_file (file (getattr map open read)))
+(allow riladapter_host_40 dijun_sidecar_data_file (dir (getattr open read search)))
+(allow riladapter_host_40 dijun_sidecar_data_file (file (getattr map open read)))
+(allow wifi_host_40 dijun_sidecar_data_file (dir (getattr open read search)))
+(allow wifi_host_40 dijun_sidecar_data_file (file (getattr map open read)))
+(allow user_auth_host_40 dijun_sidecar_data_file (dir (getattr open read search)))
+(allow user_auth_host_40 dijun_sidecar_data_file (file (getattr open read)))
+(allow pin_auth_host_40 dijun_sidecar_data_file (dir (getattr open read search)))
+(allow pin_auth_host_40 dijun_sidecar_data_file (file (getattr open read)))
+(allow fingerprint_auth_host_40 dijun_sidecar_data_file (dir (getattr open read search)))
+(allow fingerprint_auth_host_40 dijun_sidecar_data_file (file (getattr open read)))
+
+;; B2. Vendor state/event-driven daemons managing or watching `/data/vendor/dijun` (`dijun_sidecar_data_file`)
+(allow dijun_oled_guard dijun_sidecar_data_file (dir (add_name create getattr open read remove_name search watch write)))
+(allow dijun_oled_guard dijun_sidecar_data_file (file (append create getattr lock map open read rename setattr unlink watch write)))
+(allow dijun_xring_perf_daemon dijun_sidecar_data_file (dir (add_name create getattr open read remove_name search watch write)))
+(allow dijun_xring_perf_daemon dijun_sidecar_data_file (file (append create getattr lock map open read rename setattr unlink watch write)))
+(allow dijun_sovereign_daemon dijun_sidecar_data_file (dir (add_name create getattr open read remove_name search watch write)))
+(allow dijun_sovereign_daemon dijun_sidecar_data_file (file (append create getattr lock map open read rename setattr unlink watch write)))
+(allow dijun_pd_jeita_guard dijun_sidecar_data_file (dir (add_name create getattr open read remove_name search watch write)))
+(allow dijun_pd_jeita_guard dijun_sidecar_data_file (file (append create getattr lock map open read rename setattr unlink watch write)))
+(allow dijun_typec_audio_router dijun_sidecar_data_file (dir (getattr open read search watch)))
+(allow dijun_typec_audio_router dijun_sidecar_data_file (file (getattr map open read)))
+(allow dijun_dp_workstation_daemon dijun_sidecar_data_file (dir (getattr open read search watch)))
+(allow dijun_dp_workstation_daemon dijun_sidecar_data_file (file (getattr map open read)))
+(allow dijun_ring0_audio_arbiter dijun_sidecar_data_file (dir (getattr open read search watch)))
+(allow dijun_ring0_audio_arbiter dijun_sidecar_data_file (file (getattr map open read)))
+(allow dijun_usb_udc_guard dijun_sidecar_data_file (dir (getattr open read search)))
+(allow dijun_usb_udc_guard dijun_sidecar_data_file (file (getattr open read)))
+
+;; --- Part C: W49-T4 Pure-IPv6 `wwan1` & `nl80211` Offline NLP Runtime Parity ---
+
+;; C1. `dijun_sidecar_ril` (`dijun_ril_bridge`): read `/proc/net/if_inet6`, `/proc/net/ipv6_route`,
+;;     `/sys/class/net/wwan*`, and `/data/dijun-sidecar/data_vendor/gnss/cell_info.txt`
+(allow dijun_sidecar_ril proc_net_if_inet6 (file (getattr open read)))
+(allow dijun_sidecar_ril proc_net_40 (dir (getattr open read search)))
+(allow dijun_sidecar_ril proc_net_40 (file (getattr open read write)))
+(allow dijun_sidecar_ril sysfs_net_40 (dir (getattr open read search)))
+(allow dijun_sidecar_ril sysfs_net_40 (file (getattr open read)))
+(allow dijun_sidecar_ril sysfs_net_40 (lnk_file (getattr read)))
+
+;; C2. `dijun_gnss_bridge`: read-only `nl80211` scan BSS cache (`NETLINK_GENERIC` + `SIOCGIFINDEX`)
+;;     and `/data/dijun-sidecar/data_vendor/gnss/cell_info.txt` (`dijun_sidecar_data_file`)
+(allow dijun_gnss_bridge self (netlink_generic_socket (bind create getattr getopt read setopt write)))
+(allow dijun_gnss_bridge self (udp_socket (create getattr ioctl)))
+(allow dijun_gnss_bridge sysfs_net_40 (dir (getattr open read search)))
+(allow dijun_gnss_bridge sysfs_net_40 (file (getattr open read)))
+(allow dijun_gnss_bridge dijun_sidecar_data_file (dir (add_name create getattr open read remove_name search write)))
+(allow dijun_gnss_bridge dijun_sidecar_data_file (file (append create getattr lock map open read rename setattr unlink write)))
+;; <<< END MERGED DELTA: w49_t4_bh18_mrcb <<<
+
+;; >>> BEGIN MERGED DELTA: w49b_t1 <<<
+;; ============================================================================
+;; Wave 4.9B Track 1 Incremental SELinux CIL Delta (selinux_delta_t1.cil)
+;; Scope: AOD IPC convergence, LTPO EROFS config & <2ms touch boost, VDI data
+;; Constraint: new_domains == 0 (strictly incremental allow rules only)
+;; Integrator: w49b-t6 single-point vendor_common CIL merge
+;; ============================================================================
+
+;; 1. composer_host_40 & allocator_host_40: read /vendor/etc/display/ltpo_modes.conf
+;;    and /data/vendor/dijun/*.conf
+(allow composer_host_40 vendor_etc_file_40 (dir (getattr open read search)))
+(allow composer_host_40 vendor_etc_file_40 (file (getattr open read)))
+(allow composer_host_40 dijun_sidecar_data_file (dir (add_name create getattr open read remove_name search write)))
+(allow composer_host_40 dijun_sidecar_data_file (file (create getattr lock open read rename setattr unlink write)))
+(allow allocator_host_40 dijun_sidecar_data_file (file (getattr open read)))
+
+;; 2. composer_host_40: bind AF_UNIX SOCK_DGRAM /data/vendor/dijun/aod_ipc.sock
+;;    and poll touchscreen /dev/input/event* (<2ms LTPO interactive boost)
+(allow composer_host_40 self (unix_dgram_socket (bind connect create getattr getopt ioctl read sendto setopt write)))
+(allow composer_host_40 data_vendor_40 (sock_file (create getattr open read setattr unlink write)))
+(allow composer_host_40 dijun_sidecar_data_file (sock_file (create getattr open read setattr unlink write)))
+(allow composer_host_40 dev_input_file_40 (dir (getattr open read search)))
+(allow composer_host_40 dev_input_file_40 (chr_file (getattr ioctl open read)))
+
+;; 3. dijun_oled_guard (dijun_smart_aod_daemon & dijun_touch_gesture_guard):
+;;    send AOD/touch control datagrams to composer_host_40 aod_ipc.sock
+;;    (replaces direct sysfs panel0-backlight / doze_brightness writes)
+(allow dijun_oled_guard self (unix_dgram_socket (bind connect create getattr getopt ioctl read sendto setopt write)))
+(allow dijun_oled_guard data_vendor_40 (sock_file (getattr open write)))
+(allow dijun_oled_guard dijun_sidecar_data_file (dir (getattr open read search)))
+(allow dijun_oled_guard dijun_sidecar_data_file (file (getattr open read)))
+(allow dijun_oled_guard dijun_sidecar_data_file (sock_file (getattr open write)))
+(allow dijun_oled_guard composer_host_40 (unix_dgram_socket (sendto)))
+;; <<< END MERGED DELTA: w49b_t1 <<<
+
+;; >>> BEGIN MERGED DELTA: w49b_t2 <<<
+;; ============================================================================
+;; Wave 4.9B Track 2 (w49b-t2-vpu-cam-hdr) Surgical SELinux CIL Delta
+;; Target consumer: w49b-t6 single-point policy.31 / developer_policy convergence
+;; Baseline: vendor_common.v21_r3.cil (+ w49-t4 MRC-B delta)
+;;
+;; Closes:
+;;   1. MRC-B `/data/vendor/dijun` (`dijun_sidecar_data_file`) read/search parity
+;;      for `cameradaemon_40`, `camera_host_40`, and `codec_host_40` (reading
+;;      runtime `hald8_color_lut.conf`, `cam_hdr.conf`, and `vpu_codec.conf` overrides).
+;;   2. True 10-bit `P010` 4K60 HDR Vivid & 8-bit SDR zero-copy DMA-BUF +
+;;      release-fence (`eventfd`) cross-domain `fd (use)` closure across
+;;      `cameradaemon_40`, `camera_host_40`, `av_codec_service_40`,
+;;      `codec_host_40`, `allocator_host_40`, `composer_host_40`,
+;;      `dijun_sidecar_cam`, and `dijun_sidecar_bridge`.
+;;
+;; Hard Invariants Verified via secilc35 + libsepol:
+;;   - Zero new domains / zero new type declarations (new_domains == 0)
+;;   - Normal policy.31 neverallow count: 379 -> 379 (+0)
+;;   - Developer policy neverallow count: 653 -> 653 (+0)
+;;   - Consumer policy.31 `sh` boundary 100% untouched
+;; ============================================================================
+
+;; --- 1. MRC-B Read-Only Runtime Config Parity (`/data/vendor/dijun`) ---
+(allow cameradaemon_40 dijun_sidecar_data_file (dir (getattr open read search)))
+(allow cameradaemon_40 dijun_sidecar_data_file (file (getattr map open read)))
+(allow cameradaemon_40 dijun_sidecar_data_file (lnk_file (getattr read)))
+(allow camera_host_40 dijun_sidecar_data_file (dir (getattr open read search)))
+(allow camera_host_40 dijun_sidecar_data_file (file (getattr map open read)))
+(allow camera_host_40 dijun_sidecar_data_file (lnk_file (getattr read)))
+(allow codec_host_40 dijun_sidecar_data_file (dir (getattr open read search)))
+(allow codec_host_40 dijun_sidecar_data_file (file (getattr map open read)))
+(allow codec_host_40 dijun_sidecar_data_file (lnk_file (getattr read)))
+
+;; --- 2. 4K60 P010 HDR Vivid Zero-Copy Surface & Fence `fd (use)` Closure ---
+(allow codec_host_40 camera_host_40 (fd (use)))
+(allow camera_host_40 codec_host_40 (fd (use)))
+(allow codec_host_40 av_codec_service_40 (fd (use)))
+(allow av_codec_service_40 codec_host_40 (fd (use)))
+(allow codec_host_40 composer_host_40 (fd (use)))
+(allow composer_host_40 codec_host_40 (fd (use)))
+(allow cameradaemon_40 composer_host_40 (fd (use)))
+(allow composer_host_40 cameradaemon_40 (fd (use)))
+(allow allocator_host_40 camera_host_40 (fd (use)))
+
+(allow cameradaemon_40 dijun_sidecar_cam (fd (use)))
+(allow dijun_sidecar_cam cameradaemon_40 (fd (use)))
+(allow camera_host_40 dijun_sidecar_cam (fd (use)))
+(allow dijun_sidecar_cam camera_host_40 (fd (use)))
+(allow dijun_sidecar_cam allocator_host_40 (fd (use)))
+(allow allocator_host_40 dijun_sidecar_cam (fd (use)))
+(allow codec_host_40 dijun_sidecar_cam (fd (use)))
+(allow dijun_sidecar_cam codec_host_40 (fd (use)))
+(allow dijun_sidecar_bridge dijun_sidecar_cam (fd (use)))
+(allow dijun_sidecar_cam dijun_sidecar_bridge (fd (use)))
+(allow dijun_sidecar_bridge cameradaemon_40 (fd (use)))
+(allow cameradaemon_40 dijun_sidecar_bridge (fd (use)))
+(allow dijun_sidecar_bridge allocator_host_40 (fd (use)))
+(allow allocator_host_40 dijun_sidecar_bridge (fd (use)))
+(allow dijun_sidecar_bridge composer_host_40 (fd (use)))
+(allow composer_host_40 dijun_sidecar_bridge (fd (use)))
+(allow dijun_sidecar_bridge av_codec_service_40 (fd (use)))
+(allow av_codec_service_40 dijun_sidecar_bridge (fd (use)))
+;; <<< END MERGED DELTA: w49b_t2 <<<
+
+;; >>> BEGIN MERGED DELTA: w49b_t3 <<<
+;; ============================================================================
+;; Wave 4.9B Track 3 (w49b-t3-sens-fp-vib) Minimal Enforcing SELinux Delta CIL
+;; Scope: SensorHub MRC-A, Goodix Ultrasonic Fingerprint (FP-BUG-01..05),
+;;        CS40L26A True Resonance Haptics (VIB-BUG-01..05).
+;; Hard Invariants:
+;;   - new_domains == 0
+;;   - Normal & Developer neverallow delta == +0
+;;   - ZERO sysfs_backlight write rules (SyncCallProximityScreenGuard abolished)
+;; ============================================================================
+
+;; [FP-BUG-01..05] Goodix sidecar atomic template state persistence & isolated uid=990199 HAT credential
+(allow dijun_sidecar_fp dijun_sec_state_file (dir (add_name create getattr open read remove_name search write)))
+(allow dijun_sidecar_fp dijun_sec_state_file (file (append create getattr lock open read rename setattr unlink write)))
+(allow dijun_sidecar_fp data_vendor_40 (dir (add_name create getattr open read remove_name search write)))
+(allow dijun_sidecar_fp data_vendor_40 (file (append create getattr lock open read rename setattr unlink write)))
+
+;; [FP-BUG-03] Screen-off FOD /dev/xiaomi-touch LPWG Touch_Fod_Enable & /dev/uinput KEY_WAKEUP bridge
+(allow dijun_sidecar_fp dev_thp_40 (chr_file (getattr ioctl open read write)))
+(allow dijun_sidecar_fp dev_input_file_40 (dir (getattr open read search)))
+(allow dijun_sidecar_fp dev_input_file_40 (chr_file (getattr ioctl open read write)))
+(allow dijun_sidecar_fp dev_uinput_40 (chr_file (getattr ioctl open read write)))
+(allow dijun_selinux_probe dev_thp_40 (chr_file (getattr ioctl open read write)))
+(allow dijun_selinux_probe dev_input_file_40 (dir (getattr open read search)))
+(allow dijun_selinux_probe dev_input_file_40 (chr_file (getattr ioctl open read write)))
+(allow dijun_selinux_probe dev_uinput_40 (chr_file (getattr ioctl open read write)))
+
+;; [VIB-BUG-04] CS40L26A vibrator_host sysfs calibration discovery/sync & runtime profile hot-reload
+(allow vibrator_host_40 sys_file_40 (dir (getattr open read search)))
+(allow vibrator_host_40 sys_file_40 (file (getattr open read write)))
+(allow vibrator_host_40 sys_file_40 (lnk_file (getattr read)))
+;; <<< END MERGED DELTA: w49b_t3 <<<
+
+;; >>> BEGIN MERGED DELTA: w49b_t4 <<<
+;; [Wave 4.9B Track 4] Minimal SELinux CIL delta for single-point convergence by w49b-t6.
+;; Zero new domains, zero new types, zero neverallow regressions.
+(allow dijun_sidecar_bridge data_vendor_40 (file (append create getattr lock open read rename setattr unlink write)))
+(allow dijun_sidecar_bridge dijun_sidecar_data_file (dir (add_name create getattr open read remove_name search write)))
+(allow dijun_sidecar_bridge dijun_sidecar_data_file (file (append create execute getattr lock map open read rename setattr unlink write)))
+(allow dijun_typec_audio_router dev_input_file_40 (dir (getattr open read search)))
+(allow dijun_typec_audio_router dev_input_file_40 (chr_file (getattr ioctl open read)))
+(allow dijun_typec_audio_router dev_uinput_40 (chr_file (getattr ioctl open read write)))
+(allowx dijun_typec_audio_router dev_uinput_40 (ioctl chr_file ((range 0x5501 0x5502) (range 0x5564 0x5569) 0x556b (range 0x556d 0x556e))))
+(allow dijun_typec_audio_router self (capability (dac_override dac_read_search net_admin)))
+(allow dijun_typec_audio_router self (process (fork sigchld signal getsched setsched)))
+(allow dijun_typec_audio_router self (fd (use)))
+(allow dijun_typec_audio_router self (fifo_file (getattr open read write)))
+(allow dijun_typec_audio_router self (netlink_kobject_uevent_socket (bind create getattr getopt read setopt write)))
+(allow dijun_typec_audio_router sysfs_gadget_usb_40 (dir (getattr open read search)))
+(allow dijun_typec_audio_router sysfs_gadget_usb_40 (file (getattr open read)))
+(allow dijun_typec_audio_router sysfs_gadget_usb_40 (lnk_file (getattr read)))
+(allow dijun_typec_audio_router data_vendor_40 (dir (add_name create getattr open read remove_name search write)))
+(allow dijun_typec_audio_router data_vendor_40 (file (append create getattr lock open read rename setattr unlink write)))
+(allow dijun_typec_audio_router dijun_sidecar_data_file (dir (add_name create getattr lock open read remove_name search setattr watch write)))
+(allow dijun_typec_audio_router dijun_sidecar_data_file (file (append create getattr lock open read rename setattr unlink watch write)))
+(allow dijun_usb_udc_guard sys_file_40 (dir (getattr open read search)))
+(allow dijun_usb_udc_guard sys_file_40 (file (getattr open read write)))
+(allow dijun_usb_udc_guard dev_snd_file_40 (dir (getattr open read search)))
+(allow dijun_usb_udc_guard dijun_sidecar_data_file (dir (add_name create getattr lock open read remove_name search write)))
+(allow dijun_usb_udc_guard dijun_sidecar_data_file (file (append create getattr lock open read rename setattr unlink write)))
+(allow audio_host_40 data_file_40 (dir (getattr search)))
+(allow audio_host_40 data_vendor_40 (dir (getattr open read search watch)))
+(allow audio_host_40 data_vendor_40 (file (getattr open read watch)))
+(allow audio_host_40 dijun_sidecar_data_file (dir (getattr open read search watch)))
+(allow audio_host_40 dijun_sidecar_data_file (file (getattr open read watch)))
+(allow audio_host_40 inotify (dir (ioctl open read)))
+(allow dijun_anco_container data_vendor_40 (dir (getattr open read search watch)))
+(allow dijun_anco_container dijun_sidecar_data_file (dir (getattr open read search watch)))
+(allow dijun_anco_container consumerir_host_40 (unix_stream_socket (connectto)))
+(allow consumerir_host_40 consumerir_host_40 (unix_stream_socket (accept bind connect create getattr getopt listen read setopt shutdown write)))
+(allow consumerir_host_40 dijun_sidecar_socket (dir (add_name create getattr open read remove_name search write)))
+(allow consumerir_host_40 dijun_sidecar_socket (sock_file (create getattr open read setattr unlink write)))
+(allow consumerir_host_40 data_vendor_40 (dir (add_name create getattr open read remove_name search write)))
+(allow consumerir_host_40 data_vendor_40 (file (append create getattr lock open read setattr unlink write)))
+(allow consumerir_host_40 dijun_sidecar_data_file (dir (add_name create getattr lock open read remove_name search write)))
+(allow consumerir_host_40 dijun_sidecar_data_file (file (append create getattr lock open read setattr unlink write)))
+(allow secure_element_host_40 dijun_sidecar_socket (dir (getattr open read search)))
+(allow secure_element_host_40 dijun_sidecar_socket (sock_file (getattr open read write)))
+(allow secure_element_host_40 dijun_sidecar_bridge (unix_stream_socket (connectto)))
+(allow dijun_sidecar_bridge dijun_sidecar_socket (dir (add_name create getattr open read remove_name search write)))
+(allow dijun_sidecar_bridge dijun_sidecar_socket (sock_file (create getattr open read setattr unlink write)))
+(allow dijun_sidecar_bridge dijun_sidecar_bridge (unix_stream_socket (accept bind connect connectto create getattr getopt listen read setopt shutdown write)))
+;; <<< END MERGED DELTA: w49b_t4 <<<
+
+;; >>> BEGIN MERGED DELTA: w49b_t5 <<<
+;; ============================================================================
+;; Wave 4.9B Track 5 (w49b-t5-wifi320-loc-ril) Surgical SELinux CIL Delta
+;; Target consumer: w49b-t6 single-point policy.31 / developer_policy convergence
+;; Baseline: vendor_common.v21_r3.cil (+ w49-t2/t3/t4 CIL deltas)
+;;
+;; Closes:
+;;   1. BUG-ENF-02 (P0): dijun_gnss_bridge OHOS musl PIE runtime + Dual-Stack
+;;      AF_UNSPEC TCP/UDP (:443 TLS via libcurl_shared_http3.z.so) + netsysnative
+;;      dnsproxyd socket + /system/etc/security/certificates CA bundle + EPO.DAT
+;;      atomic write in /data/vendor/gnss & /data/dijun-sidecar/data_vendor/gnss.
+;;   2. BUG-ENF-04 (P1): dijun_ril_bridge & dijun_sidecar_ril full parity on
+;;      proc_net_if_inet6, proc_net_40, sysfs_net_40, data_vendor_40 (cell_info.txt
+;;      atomic write/rename), plus lightweight clatd 464XLAT (v4-wwan* /dev/net/tun,
+;;      tun_socket, packet_socket, rawip_socket, netlink_route_socket).
+;;   3. BUG-ENF-06 (P2) + BUG-WIFI-03: persistent ap0 NL80211_CMD_NEW_INTERFACE
+;;      creation (dijun_selinux_probe / wifi_hal_service_40), netsysnative_40
+;;      464XLAT & proxy_ndp, coldboot sqlite3 RDB seeding, and
+;;      dijun_xring_perf_daemon sysfs_net_40 read-only 3s throughput guard.
+;;
+;; Hard Invariants Verified via secilc35 + libsepol:
+;;   - Zero new domains / zero new type declarations (new_domains == 0)
+;;   - Normal policy.31 neverallow count: 379 -> 379 (+0)
+;;   - Developer policy neverallow count: 653 -> 653 (+0)
+;;   - Consumer policy.31 `sh` boundary 100% untouched
+;; ============================================================================
+
+;; --- 1. BUG-ENF-02: dijun_gnss_bridge Zero-Container Dual-Stack TLS :443 & QEPO ---
+(allow dijun_gnss_bridge dev_parameters_file_40 (file (getattr map open read)))
+(allow dijun_gnss_bridge system_etc_musl_file_40 (file (getattr map open read)))
+(allow dijun_gnss_bridge system_lib_file_40 (dir (getattr open read search)))
+(allow dijun_gnss_bridge system_lib_file_40 (file (execute getattr map open read)))
+(allow dijun_gnss_bridge system_lib_file_40 (lnk_file (getattr read)))
+(allow dijun_gnss_bridge system_etc_file_40 (dir (getattr open read search)))
+(allow dijun_gnss_bridge system_etc_file_40 (file (getattr map open read)))
+(allow dijun_gnss_bridge system_etc_file_40 (lnk_file (getattr read)))
+(allow dijun_gnss_bridge system_etc_openssl_file_40 (file (getattr map open read)))
+(allow dijun_gnss_bridge self (tcp_socket (bind connect create getattr getopt read setopt shutdown write)))
+(allow dijun_gnss_bridge self (udp_socket (bind connect create getattr getopt ioctl read setopt write)))
+(allow dijun_gnss_bridge port_40 (tcp_socket (name_connect)))
+(allow dijun_gnss_bridge node_40 (tcp_socket (node_bind)))
+(allow dijun_gnss_bridge node_40 (udp_socket (node_bind)))
+(allow dijun_gnss_bridge dev_unix_socket_40 (dir (getattr open read search)))
+(allow dijun_gnss_bridge dnsproxy_service_40 (sock_file (getattr open write)))
+(allow dijun_gnss_bridge netsysnative_40 (unix_stream_socket (connectto getattr getopt read setopt write)))
+(allow dijun_gnss_bridge sysfs_net_40 (lnk_file (getattr read)))
+(allow dijun_gnss_bridge data_vendor_40 (dir (add_name create getattr open read remove_name search setattr write)))
+(allow dijun_gnss_bridge data_vendor_40 (file (append create getattr lock map open read rename setattr unlink write)))
+(allow dijun_gnss_bridge dijun_sidecar_data_file (dir (add_name create getattr open read remove_name search setattr write)))
+
+;; --- 2. BUG-ENF-04: dijun_ril_bridge + dijun_sidecar_ril Parity & clatd 464XLAT ---
+(allow dijun_ril_bridge proc_net_if_inet6 (file (getattr open read)))
+(allow dijun_ril_bridge proc_net_40 (dir (getattr open read search)))
+(allow dijun_ril_bridge proc_net_40 (file (getattr open read write)))
+(allow dijun_ril_bridge sysfs_net_40 (dir (getattr open read search)))
+(allow dijun_ril_bridge sysfs_net_40 (file (getattr open read)))
+(allow dijun_ril_bridge sysfs_net_40 (lnk_file (getattr read)))
+(allow dijun_ril_bridge data_vendor_40 (dir (add_name create getattr open read remove_name search setattr write)))
+(allow dijun_ril_bridge data_vendor_40 (file (append create getattr lock map open read rename setattr unlink write)))
+(allow dijun_ril_bridge dijun_sidecar_data_file (dir (add_name create getattr open read remove_name search setattr write)))
+(allow dijun_ril_bridge dijun_sidecar_data_file (file (append create getattr lock map open read rename setattr unlink write)))
+(allow dijun_ril_bridge vendor_bin_file_40 (file (execute execute_no_trans getattr map open read)))
+(allow dijun_ril_bridge vendor_file_40 (file (execute execute_no_trans getattr map open read)))
+(allow dijun_ril_bridge dev_tun_file_40 (chr_file (getattr ioctl open read write)))
+(allow dijun_ril_bridge self (tun_socket (attach_queue create getattr getopt ioctl read setopt shutdown write)))
+(allow dijun_ril_bridge self (packet_socket (bind create getattr getopt ioctl read setopt write)))
+(allow dijun_ril_bridge self (rawip_socket (bind create getattr getopt ioctl read setopt write)))
+(allow dijun_ril_bridge self (netlink_route_socket (bind create getattr getopt nlmsg_read nlmsg_write read setopt write)))
+(allow dijun_ril_bridge self (udp_socket (bind connect create getattr getopt ioctl read setopt write)))
+(allow dijun_ril_bridge node_40 (udp_socket (node_bind)))
+
+(allow dijun_sidecar_ril data_vendor_40 (dir (add_name create getattr open read remove_name search setattr write)))
+(allow dijun_sidecar_ril data_vendor_40 (file (append create getattr lock map open read rename setattr unlink write)))
+(allow dijun_sidecar_ril dijun_sidecar_data_file (dir (add_name create getattr open read remove_name search setattr write)))
+(allow dijun_sidecar_ril dijun_sidecar_data_file (file (append create getattr lock map open read rename setattr unlink write)))
+(allow dijun_sidecar_ril vendor_bin_file_40 (file (execute execute_no_trans getattr map open read)))
+(allow dijun_sidecar_ril vendor_file_40 (file (execute execute_no_trans getattr map open read)))
+(allow dijun_sidecar_ril dev_tun_file_40 (chr_file (getattr ioctl open read write)))
+(allow dijun_sidecar_ril self (tun_socket (attach_queue create getattr getopt ioctl read setopt shutdown write)))
+(allow dijun_sidecar_ril self (packet_socket (bind create getattr getopt ioctl read setopt write)))
+(allow dijun_sidecar_ril self (rawip_socket (bind create getattr getopt ioctl read setopt write)))
+(allow dijun_sidecar_ril self (netlink_route_socket (bind create getattr getopt nlmsg_read nlmsg_write read setopt write)))
+(allow dijun_sidecar_ril self (udp_socket (bind connect create getattr getopt ioctl read setopt write)))
+(allow dijun_sidecar_ril node_40 (udp_socket (node_bind)))
+
+;; --- 3. BUG-ENF-06 + BUG-WIFI-03: ap0 nl80211, 464XLAT netsys & perf_daemon TP Guard ---
+(allow dijun_selinux_probe self (netlink_generic_socket (bind create getattr getopt read setopt write)))
+(allow dijun_selinux_probe self (netlink_route_socket (bind create getattr getopt nlmsg_read nlmsg_write read setopt write)))
+(allow dijun_selinux_probe self (udp_socket (create getattr ioctl)))
+(allow dijun_selinux_probe sysfs_net_40 (dir (getattr open read search)))
+(allow dijun_selinux_probe sysfs_net_40 (file (getattr open read)))
+(allow dijun_selinux_probe sysfs_net_40 (lnk_file (getattr read)))
+(allow dijun_selinux_probe proc_net_40 (dir (getattr open read search)))
+(allow dijun_selinux_probe proc_net_40 (file (getattr open read write)))
+
+(allow wifi_hal_service_40 self (netlink_generic_socket (bind create getattr getopt read setopt write)))
+(allow wifi_hal_service_40 sysfs_net_40 (dir (getattr open read search)))
+(allow wifi_hal_service_40 sysfs_net_40 (file (getattr open read)))
+(allow wifi_hal_service_40 sysfs_net_40 (lnk_file (getattr read)))
+
+(allow netsysnative_40 proc_net_40 (dir (getattr open read search)))
+(allow netsysnative_40 proc_net_40 (file (getattr open read write)))
+(allow netsysnative_40 dev_tun_file_40 (chr_file (getattr ioctl open read write)))
+(allow netsysnative_40 self (tun_socket (attach_queue create getattr getopt ioctl read relabelfrom relabelto setopt shutdown write)))
+
+(allow dijun_xring_perf_daemon sysfs_net_40 (dir (getattr open read search)))
+(allow dijun_xring_perf_daemon sysfs_net_40 (file (getattr open read)))
+(allow dijun_xring_perf_daemon sysfs_net_40 (lnk_file (getattr read)))
+;; <<< END MERGED DELTA: w49b_t5 <<<
+
+;; >>> BEGIN MERGED DELTA: w49b_t6_convergence <<<
+
+;; ============================================================================
+;; Wave 4.9B Track 6 (w49b-t6-selinux-pack) Final Outer-Ring SELinux Closure:
+;;   1. BUG-ENF-05 complete HDI host read-only + search parity on uwb_host_40
+;;   2. BUG-ENF-08 (/data/vendor/dijun -> dijun_sidecar_data_file) collateral
+;;      parity across Sidecar bridges, graphics/Mali-Hybris clients, and init
+;;      restorecon relabelfrom/relabelto
+;;   3. UniOHOS Native 1440x3200@120fps GPU Bootanim + bootanimation-real.bak
+;;      fallback Enforcing=1 closure (execute_no_trans on bootanimation_exec_40,
+;;      sys_prod_file_40 SDF/ZIP read, dev_kmsg_file_40, Mali-Hybris/Vulkan libs)
+;;   4. Zero new domains (new_domains == 0), zero sysfs_backlight write on
+;;      dijun_sidecar_init, neverallow +0 (379 / 653).
+;; ============================================================================
+
+;; 1. BUG-ENF-05: uwb_host_40 minimal read-only + search on /data/vendor/dijun
+(allow uwb_host_40 data_vendor_40 (dir (getattr open read search)))
+(allow uwb_host_40 data_vendor_40 (file (getattr open read)))
+(allow uwb_host_40 dijun_sidecar_data_file (dir (getattr open read search)))
+(allow uwb_host_40 dijun_sidecar_data_file (file (getattr map open read)))
+(allow uwb_host_40 dijun_sidecar_data_file (lnk_file (getattr read)))
+
+;; 2. BUG-ENF-08: restorecon /data/vendor/dijun relabelfrom/relabelto & Sidecar/Graphics parity
+(allow dijun_selinux_probe data_vendor_40 (dir (getattr open read relabelfrom relabelto search setattr)))
+(allow dijun_selinux_probe data_vendor_40 (file (getattr open read relabelfrom relabelto setattr)))
+(allow dijun_selinux_probe data_vendor_40 (lnk_file (getattr read relabelfrom relabelto)))
+(allow dijun_selinux_probe dijun_sidecar_data_file (dir (add_name create getattr open read relabelfrom relabelto remove_name search setattr write)))
+(allow dijun_selinux_probe dijun_sidecar_data_file (file (append create getattr ioctl lock map open read relabelfrom relabelto rename setattr unlink write)))
+(allow dijun_selinux_probe dijun_sidecar_data_file (lnk_file (create getattr read relabelfrom relabelto unlink)))
+(allow init_40 dijun_sidecar_data_file (dir (add_name create getattr mounton open read relabelfrom relabelto remove_name rmdir search setattr write)))
+(allow init_40 dijun_sidecar_data_file (file (append create getattr lock open read relabelfrom relabelto rename setattr unlink write)))
+(allow init_40 dijun_sidecar_data_file (sock_file (create getattr open read relabelfrom relabelto setattr unlink write)))
+(allow chipset_init_40 dijun_sidecar_data_file (dir (add_name create getattr open read relabelfrom relabelto search setattr write)))
+
+(allow dijun_sidecar_init dijun_sidecar_data_file (dir (add_name create getattr mounton open read remove_name rmdir search setattr watch write)))
+(allow dijun_sidecar_init dijun_sidecar_data_file (file (append create getattr lock map open read rename setattr unlink watch write)))
+(allow dijun_sidecar_init dijun_sidecar_data_file (sock_file (create getattr open read setattr unlink write)))
+(allow dijun_sidecar_bridge dijun_sidecar_data_file (dir (add_name create getattr open read remove_name search watch write)))
+(allow dijun_sidecar_bridge dijun_sidecar_data_file (file (append create getattr lock map open read rename setattr unlink watch write)))
+(allow dijun_sidecar_cam dijun_sidecar_data_file (dir (add_name create getattr open read remove_name search write)))
+(allow dijun_sidecar_cam dijun_sidecar_data_file (file (append create getattr lock map open read rename setattr unlink write)))
+(allow dijun_sidecar_nfc dijun_sidecar_data_file (dir (add_name create getattr open read remove_name search write)))
+(allow dijun_sidecar_nfc dijun_sidecar_data_file (file (append create getattr lock map open read rename setattr unlink write)))
+(allow dijun_sidecar_ril dijun_sidecar_data_file (dir (add_name create getattr lock open read remove_name rmdir search setattr write)))
+(allow dijun_sidecar_ril dijun_sidecar_data_file (lnk_file (create getattr open read unlink)))
+(allow dijun_usb_udc_guard dijun_sidecar_data_file (dir (add_name create getattr open read remove_name search write)))
+(allow dijun_xring_thermd dijun_sidecar_data_file (dir (add_name create getattr open read remove_name search write)))
+(allow dijun_xring_thermd dijun_sidecar_data_file (file (append create getattr lock open read rename setattr unlink write)))
+(allow dijun_bt_bridge dijun_sidecar_data_file (dir (add_name create getattr open read search write)))
+(allow dijun_bt_bridge dijun_sidecar_data_file (file (append create getattr open read write)))
+(allow dijun_w40_service_domain dijun_sidecar_data_file (dir (add_name create getattr open read remove_name search watch write)))
+(allow dijun_w40_service_domain dijun_sidecar_data_file (file (append create getattr lock map open read rename setattr unlink watch write)))
+(allow dijun_w40_service_domain dijun_sidecar_data_file (sock_file (create getattr open read setattr unlink write)))
+(allow dijun_anco_container dijun_sidecar_data_file (sock_file (create getattr open read setattr unlink write)))
+(allow dijun_store_helper dijun_sidecar_data_file (dir (getattr open read search)))
+(allow dijun_store_helper dijun_sidecar_data_file (sock_file (getattr write)))
+(allow consumerir_host_40 dijun_sidecar_data_file (dir (add_name create getattr open read remove_name search write)))
+
+;; Mali-Hybris Stage P3 client read parity on /data/vendor/dijun/gpu_engine.conf (dijun_sidecar_data_file)
+(allow bootanimation_40 dijun_sidecar_data_file (dir (getattr open read search)))
+(allow bootanimation_40 dijun_sidecar_data_file (file (getattr map open read)))
+(allow render_service_40 dijun_sidecar_data_file (dir (getattr open read search)))
+(allow render_service_40 dijun_sidecar_data_file (file (getattr map open read)))
+(allow foundation_40 dijun_sidecar_data_file (dir (getattr open read search)))
+(allow foundation_40 dijun_sidecar_data_file (file (getattr map open read)))
+(allow sceneboard_hap_40 dijun_sidecar_data_file (dir (getattr open read search)))
+(allow sceneboard_hap_40 dijun_sidecar_data_file (file (getattr open read)))
+(allow settings_hap_40 dijun_sidecar_data_file (dir (getattr open read search)))
+(allow settings_hap_40 dijun_sidecar_data_file (file (getattr open read)))
+(allow system_basic_hap_40 dijun_sidecar_data_file (dir (getattr open read search)))
+(allow system_basic_hap_40 dijun_sidecar_data_file (file (getattr lock open read write)))
+(allow system_basic_hap_40 dijun_sidecar_data_file (sock_file (getattr write)))
+(allow system_core_hap_40 dijun_sidecar_data_file (dir (getattr open read search)))
+(allow system_core_hap_40 dijun_sidecar_data_file (file (getattr open read)))
+(allow normal_hap_40 dijun_sidecar_data_file (dir (getattr open read search)))
+(allow normal_hap_40 dijun_sidecar_data_file (file (getattr map open read)))
+(allow normal_hap_40 dijun_sidecar_data_file (sock_file (getattr write)))
+
+;; 3. UniOHOS Native 1440x3200@120fps GPU Bootanim + Plan A Fallback Enforcing=1 Closure
+(allow bootanimation_40 bootanimation_exec_40 (file (entrypoint execute execute_no_trans getattr map open read)))
+(allow bootanimation_40 sys_prod_file_40 (dir (getattr open read search)))
+(allow bootanimation_40 sys_prod_file_40 (file (getattr map open read)))
+(allow bootanimation_40 sys_prod_file_40 (lnk_file (getattr read)))
+(allow bootanimation_40 dev_kmsg_file_40 (chr_file (getattr open write)))
+(allow bootanimation_40 vendor_lib_file_40 (dir (getattr open read search)))
+(allow bootanimation_40 vendor_lib_file_40 (file (execute getattr map open read)))
+(allow bootanimation_40 vendor_lib_file_40 (lnk_file (getattr read)))
+(allow bootanimation_40 composer_host_40 (binder (call transfer)))
+(allow bootanimation_40 composer_host_40 (fd (use)))
+(allow bootanimation_40 bootevent_param_40 (parameter_service (set)))
+(allow kernel_40 sys_prod_file_40 (dir (getattr open read search)))
+(allow kernel_40 sys_prod_file_40 (file (getattr open read)))
+(allow kernel_40 bootanimation_exec_40 (file (getattr open read)))
+;; <<< END MERGED DELTA: w49b_t6_convergence <<<

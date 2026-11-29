@@ -1,0 +1,10 @@
+{
+    global:
+        driverDesc;
+        dijun_audio_pnp_parse_state_file;
+        dijun_audio_pnp_format_servinfo;
+        dijun_audio_pnp_format_servinfo_role;
+        dijun_audio_pnp_poll_state_once;
+    local:
+        *;
+};
