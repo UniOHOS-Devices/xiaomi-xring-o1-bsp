@@ -50,6 +50,14 @@ typedef struct {
     int ffs_rx_pipe_r;
     pid_t ffs_rx_pid;
     char last_fb_summary[160];
+
+    /* Persistent HDC Sideload RX frame parser & reusable payload buffer (zero partial-frame drop) */
+    uint8_t hdc_rx_hdr[24];
+    size_t hdc_rx_hdr_got;
+    rec_hdc_pkt_hdr_t hdc_rx_cur_hdr;
+    uint8_t *hdc_rx_buf;
+    size_t hdc_rx_buf_cap;
+    size_t hdc_rx_pay_got;
 } xring_usb_ctrl_t;
 
 void xring_usb_ctrl_init(xring_usb_ctrl_t *usb,
@@ -62,6 +70,7 @@ int xring_usb_start_rescue_acm(xring_usb_ctrl_t *usb, int spawn_daemon);
 void xring_usb_mark_pin_unlocked(void);
 
 int xring_usb_enter_fastboot_ffs(xring_usb_ctrl_t *usb);
+int xring_usb_tune_rx_pipe(int pipe_wr_fd);
 int xring_usb_step_fastboot_ffs(xring_usb_ctrl_t *usb, rec_fastbootd_ctx_t *fb);
 int xring_usb_exit_fastboot_to_rescue(xring_usb_ctrl_t *usb, int spawn_daemon);
 

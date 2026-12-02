@@ -171,7 +171,34 @@ static void kmod_diag_log(const char *ko_base, int rc, int err) {
     }
 }
 
-static int load_ko_bounded(const char *ko_path, const char *params, uint32_t timeout_ms) {
+int xring_kmod_format_kmsg_progress(const char *phase_tag, uint32_t idx,
+                                    uint32_t total, const char *ko_base,
+                                    char *out_buf, size_t out_cap) {
+    if (!phase_tag || !phase_tag[0] || total == 0U || idx == 0U ||
+        !ko_base || !ko_base[0] || !out_buf || out_cap < 16U) {
+        return -1;
+    }
+    int n = snprintf(out_buf, out_cap, "<6>[%s %u/%u] %s\n",
+                     phase_tag, idx, total, ko_base);
+    if (n <= 0 || (size_t)n >= out_cap) return -1;
+    return n;
+}
+
+static void kmod_kmsg_progress(int kmsg_fd, const char *phase_tag,
+                               uint32_t idx, uint32_t total, const char *ko_base) {
+    if (kmsg_fd < 0) return;
+    char kline[192];
+    int kn = xring_kmod_format_kmsg_progress(phase_tag, idx, total, ko_base,
+                                             kline, sizeof(kline));
+    if (kn > 0) {
+        ssize_t wr = write(kmsg_fd, kline, (size_t)kn);
+        (void)wr;
+    }
+}
+
+static int load_ko_bounded_kmsg(const char *ko_path, const char *params, uint32_t timeout_ms,
+                                int kmsg_fd, const char *phase_tag,
+                                uint32_t ord_idx, uint32_t ord_total) {
     struct stat st;
     if (!ko_path || stat(ko_path, &st) != 0 || !S_ISREG(st.st_mode)) return -ENOENT;
 
@@ -180,6 +207,8 @@ static int load_ko_bounded(const char *ko_path, const char *params, uint32_t tim
     if (is_module_already_loaded(base)) {
         return 0;
     }
+
+    kmod_kmsg_progress(kmsg_fd, phase_tag, ord_idx, ord_total, base);
 
     pid_t pid = fork();
     if (pid < 0) return -errno;
@@ -226,11 +255,21 @@ static int load_ko_bounded(const char *ko_path, const char *params, uint32_t tim
     return -ETIMEDOUT;
 }
 
-static int resolve_and_load_ko(const char *mod_root, const char *ko_base, const char *hwid_params) {
+static int load_ko_bounded(const char *ko_path, const char *params, uint32_t timeout_ms) {
+    return load_ko_bounded_kmsg(ko_path, params, timeout_ms, -1, NULL, 0U, 0U);
+}
+
+static int resolve_and_load_ko_kmsg(const char *mod_root, const char *ko_base,
+                                    const char *hwid_params, int kmsg_fd,
+                                    const char *phase_tag, uint32_t ord_idx, uint32_t ord_total) {
     char p[512];
     snprintf(p, sizeof(p), "%s/%s", mod_root, ko_base);
     const char *params = (strcmp(ko_base, "hwid.ko") == 0) ? hwid_params : "";
-    return load_ko_bounded(p, params, 2500U);
+    return load_ko_bounded_kmsg(p, params, 2500U, kmsg_fd, phase_tag, ord_idx, ord_total);
+}
+
+static int resolve_and_load_ko(const char *mod_root, const char *ko_base, const char *hwid_params) {
+    return resolve_and_load_ko_kmsg(mod_root, ko_base, hwid_params, -1, NULL, 0U, 0U);
 }
 
 int xring_load_stage1_ufs_wdt_modules(const char *mod_root,
@@ -296,6 +335,7 @@ int xring_load_recovery_module_list(const char *mod_root,
     snprintf(order_path, sizeof(order_path), "%s/%s", root, olist);
     FILE *fp = fopen(order_path, "r");
     if (fp) {
+        uint32_t total_entries = 0;
         char line[256];
         while (fgets(line, sizeof(line), fp) != NULL) {
             size_t len = strlen(line);
@@ -304,7 +344,24 @@ int xring_load_recovery_module_list(const char *mod_root,
             }
             if (len == 0 || line[0] == '#') continue;
             if (is_module_forbidden_at_boot(line)) continue;
-            int rc = resolve_and_load_ko(root, line, hwid_params);
+            total_entries++;
+        }
+        rewind(fp);
+
+        const char *phase_tag = (strstr(olist, "phase2") != NULL) ? "p2" : "p1";
+        int kmsg_fd = open("/dev/kmsg", O_WRONLY | O_NONBLOCK | O_CLOEXEC);
+        uint32_t ord_idx = 0;
+
+        while (fgets(line, sizeof(line), fp) != NULL) {
+            size_t len = strlen(line);
+            while (len > 0 && (line[len - 1] == '\n' || line[len - 1] == '\r' || line[len - 1] == ' ')) {
+                line[--len] = '\0';
+            }
+            if (len == 0 || line[0] == '#') continue;
+            if (is_module_forbidden_at_boot(line)) continue;
+            ord_idx++;
+            int rc = resolve_and_load_ko_kmsg(root, line, hwid_params,
+                                              kmsg_fd, phase_tag, ord_idx, total_entries);
             if (rc == 0) {
                 loaded++;
                 if (strcmp(line, "dw_wdt.ko") == 0 || strcmp(line, "dijun_wdt_pm_guard.ko") == 0) {
@@ -320,6 +377,7 @@ int xring_load_recovery_module_list(const char *mod_root,
                 xring_pet_watchdog(wdt_ptr, "/dev");
             }
         }
+        if (kmsg_fd >= 0) close(kmsg_fd);
         fclose(fp);
     }
 

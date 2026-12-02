@@ -28,6 +28,7 @@
 #include "xring_input_haptics.h"
 #include "xring_platform.h"
 #include "xring_stage1_router.h"
+#include "xring_usb_rescue.h"
 
 #include <arpa/inet.h>
 #include <dirent.h>
@@ -40,6 +41,7 @@
 #include <sys/mount.h>
 #include <sys/stat.h>
 #include <sys/wait.h>
+#include <time.h>
 #include <unistd.h>
 
 static int g_passed = 0;
@@ -2096,13 +2098,809 @@ static void test_t13_wifi_dhcp_and_wireless_hdc(void) {
     rec_wifi_destroy(&wf);
 }
 
+static int find_order_index(char items[][96], size_t count, const char *name) {
+    for (size_t i = 0; i < count; ++i) {
+        if (strcmp(items[i], name) == 0) return (int)i;
+    }
+    return -1;
+}
+
+static size_t read_module_order_lines(const char *path, char items[][96], size_t max_items) {
+    FILE *fp = fopen(path, "r");
+    if (!fp) return 0U;
+    size_t n = 0U;
+    char line[160];
+    while (n < max_items && fgets(line, sizeof(line), fp) != NULL) {
+        size_t len = strlen(line);
+        while (len > 0 && (line[len - 1] == '\n' || line[len - 1] == '\r' || line[len - 1] == ' ')) {
+            line[--len] = '\0';
+        }
+        if (len == 0 || line[0] == '#') continue;
+        snprintf(items[n], 96U, "%s", line);
+        n++;
+    }
+    fclose(fp);
+    return n;
+}
+
+/* T14: Cold-boot phase1 watchdog/core topological prefix & /dev/kmsg sentinel gate */
+static void test_t14_cold_boot_topo_order_and_kmsg(const char *td) {
+    /* 1. Verify lightweight `/dev/kmsg` progress sentinel formatting & bounds */
+    char kbuf[128];
+    int kn = xring_kmod_format_kmsg_progress("p1", 1U, 79U, "xr_ffa-module.ko", kbuf, sizeof(kbuf));
+    T_ASSERT(kn > 0 && strcmp(kbuf, "<6>[p1 1/79] xr_ffa-module.ko\n") == 0,
+             "kmsg progress sentinel formats exact <6>[p1 1/79] xr_ffa-module.ko");
+    kn = xring_kmod_format_kmsg_progress("p1", 13U, 79U, "dw_wdt.ko", kbuf, sizeof(kbuf));
+    T_ASSERT(kn > 0 && strcmp(kbuf, "<6>[p1 13/79] dw_wdt.ko\n") == 0,
+             "kmsg progress sentinel formats dw_wdt.ko cleanly");
+    T_ASSERT(xring_kmod_format_kmsg_progress("p1", 0U, 79U, "dw_wdt.ko", kbuf, sizeof(kbuf)) < 0,
+             "kmsg formatter rejects idx=0");
+    T_ASSERT(xring_kmod_format_kmsg_progress("p1", 1U, 0U, "dw_wdt.ko", kbuf, sizeof(kbuf)) < 0,
+             "kmsg formatter rejects total=0");
+    T_ASSERT(xring_kmod_format_kmsg_progress("p1", 1U, 79U, "dw_wdt.ko", kbuf, 8U) < 0,
+             "kmsg formatter rejects undersized buffer without overflow");
+
+    /* 2. Exercise xring_load_recovery_module_list on mock empty/forbidden order file (0 fd leak) */
+    char mdir[384], morder[440];
+    snprintf(mdir, sizeof(mdir), "%s/t14_mods", td);
+    (void)mkdir(mdir, 0755);
+    snprintf(morder, sizeof(morder), "%s/modules.order.recovery.phase1", mdir);
+    write_file_str(morder, "# comment\nkmod_protect.ko\nxring-xhci-hcd.ko\n", 0644);
+    uint32_t mloaded = 99U;
+    T_ASSERT(xring_load_recovery_module_list(mdir, "modules.order.recovery.phase1",
+                                             NULL, NULL, &mloaded) == 0 && mloaded == 0U,
+             "kmod loader skips comments and blocked boot modules cleanly");
+
+    /* 3. Verify real generated phase1 & full topological orders when provided by build_recovery.py */
+    const char *p1_path = getenv("DIJUN_RECOVERY_PHASE1_ORDER");
+    const char *full_path = getenv("DIJUN_RECOVERY_FULL_ORDER");
+    if (p1_path && p1_path[0]) {
+        static char p1_items[256][96];
+        size_t p1_n = read_module_order_lines(p1_path, p1_items, 256U);
+        T_ASSERT(p1_n == 79U, "phase1 preserves exact 79-module count");
+
+        /* Blocked & lazy Wi-Fi modules must never enter phase1 */
+        T_ASSERT(find_order_index(p1_items, p1_n, "kmod_protect.ko") < 0 &&
+                 find_order_index(p1_items, p1_n, "xring-xhci-hcd.ko") < 0 &&
+                 find_order_index(p1_items, p1_n, "wlan_drv_gen4m_eap_6639.ko") < 0 &&
+                 find_order_index(p1_items, p1_n, "conninfra.ko") < 0,
+                 "phase1 excludes blocked and lazy Wi-Fi modules");
+
+        /* All 10 WDT/SPMI/PMIC/DFX/RTC/NoC core modules strictly precede ALL 11 consumers */
+        static const char *const kCore10Wdt[] = {
+            "xr_ffa-module.ko", "xrsp_driver.ko", "xr-spmi-controller.ko", "xr-pmic-spmi.ko",
+            "xr_bootup_stage1.ko", "xr_dfx.ko", "dw_apb_rtc.ko", "xring-noc.ko",
+            "dw_wdt.ko", "dijun_wdt_pm_guard.ko"
+        };
+        static const char *const kConsumers11[] = {
+            "xr_rpmb.ko", "flowctrl.ko", "redriver.ko", "xr_cpufreq.ko", "dse.ko",
+            "xr_ipc.ko", "xring_ras.ko", "xr_pm_comm.ko", "xr_doze.ko", "xr_uart.ko",
+            "ab_slot_bootable_ctrl.ko"
+        };
+        int max_core10 = -1;
+        for (size_t i = 0; i < sizeof(kCore10Wdt) / sizeof(kCore10Wdt[0]); ++i) {
+            int idx = find_order_index(p1_items, p1_n, kCore10Wdt[i]);
+            T_ASSERT(idx >= 0, "core WDT/silicon module present in phase1");
+            if (idx > max_core10) max_core10 = idx;
+        }
+        int min_cons11 = 10000;
+        int min_cons9 = 10000;
+        for (size_t i = 0; i < sizeof(kConsumers11) / sizeof(kConsumers11[0]); ++i) {
+            int idx = find_order_index(p1_items, p1_n, kConsumers11[i]);
+            T_ASSERT(idx >= 0, "hardware consumer present in phase1");
+            if (idx < min_cons11) min_cons11 = idx;
+            if (strcmp(kConsumers11[i], "xr_pm_comm.ko") != 0 &&
+                strcmp(kConsumers11[i], "xr_doze.ko") != 0 &&
+                idx < min_cons9) {
+                min_cons9 = idx;
+            }
+        }
+        T_ASSERT(max_core10 >= 0 && max_core10 < min_cons11,
+                 "all 10 WDT/SPMI/PMIC/DFX/RTC/NoC core modules precede all 11 hardware consumers");
+
+        /* Hard ELF dependency chain invariants:
+         * - dw_apb_rtc hard-depends on xr_pmic -> dmd -> xr_dfx, and sits before xring-noc & dw_wdt
+         * - xr-clk hard-depends on xr_doze (softdep pre:xr_pm_comm) and precedes xr_ddr */
+        int i_ffa   = find_order_index(p1_items, p1_n, "xr_ffa-module.ko");
+        int i_xrsp  = find_order_index(p1_items, p1_n, "xrsp_driver.ko");
+        int i_spmi  = find_order_index(p1_items, p1_n, "xr-spmi-controller.ko");
+        int i_pspmi = find_order_index(p1_items, p1_n, "xr-pmic-spmi.ko");
+        int i_bst1  = find_order_index(p1_items, p1_n, "xr_bootup_stage1.ko");
+        int i_dfx   = find_order_index(p1_items, p1_n, "xr_dfx.ko");
+        int i_dmd   = find_order_index(p1_items, p1_n, "dmd.ko");
+        int i_pmic  = find_order_index(p1_items, p1_n, "xr_pmic.ko");
+        int i_rtc   = find_order_index(p1_items, p1_n, "dw_apb_rtc.ko");
+        int i_noc   = find_order_index(p1_items, p1_n, "xring-noc.ko");
+        int i_wdt   = find_order_index(p1_items, p1_n, "dw_wdt.ko");
+        int i_guard = find_order_index(p1_items, p1_n, "dijun_wdt_pm_guard.ko");
+        int i_pmcm  = find_order_index(p1_items, p1_n, "xr_pm_comm.ko");
+        int i_doze  = find_order_index(p1_items, p1_n, "xr_doze.ko");
+        int i_clk   = find_order_index(p1_items, p1_n, "xr-clk.ko");
+        int i_ddr   = find_order_index(p1_items, p1_n, "xr_ddr.ko");
+
+        T_ASSERT(i_ffa == 0 && i_ffa < i_xrsp && i_spmi < i_pspmi && i_xrsp < i_pspmi &&
+                 i_pspmi < i_bst1 && i_bst1 < i_dfx && i_dfx < i_dmd && i_dmd < i_pmic &&
+                 i_pmic < i_rtc && i_rtc < i_noc && i_noc < i_wdt && i_wdt < i_guard,
+                 "exact core WDT/SPMI/PMIC/DFX/RTC/NoC hard-dep prefix order");
+        T_ASSERT(i_guard < i_pmcm && i_pmcm < i_doze && i_doze < i_clk && i_clk < i_ddr,
+                 "clock/DDR chain follows WDT guard and respects xr_pm_comm -> xr_doze -> xr-clk -> xr_ddr");
+        T_ASSERT(i_ddr < min_cons9,
+                 "all 12 core modules (incl. xr-clk & xr_ddr) strictly precede 9 unrelated consumers");
+    }
+    if (full_path && full_path[0]) {
+        static char full_items[256][96];
+        size_t full_n = read_module_order_lines(full_path, full_items, 256U);
+        T_ASSERT(full_n == 148U, "full recovery module order preserves exact 148 boot modules");
+        int i_drm = find_order_index(full_items, full_n, "xring-drm.ko");
+        int i_tui = find_order_index(full_items, full_n, "tui.ko");
+        int i_xt  = find_order_index(full_items, full_n, "xiaomi_touch_dijun.ko");
+        int i_fts = find_order_index(full_items, full_n, "fts_touch_spi.ko");
+        int i_syn = find_order_index(full_items, full_n, "synaptics_tcm2.ko");
+        T_ASSERT(i_drm >= 79 && i_drm < i_tui && i_drm < i_xt &&
+                 i_tui < i_fts && i_tui < i_syn && i_xt < i_fts && i_xt < i_syn,
+                 "phase2 preserves xring-drm -> tui/xiaomi_touch -> fts/synaptics order");
+    }
+}
+
+typedef struct {
+    int wr_fd;
+    const uint8_t *data;
+    size_t total_len;
+    size_t chunk_len;
+} fb_pipe_writer_arg_t;
+
+static void *fb_pipe_writer_thread(void *arg) {
+    fb_pipe_writer_arg_t *w = (fb_pipe_writer_arg_t *)arg;
+    size_t off = 0U;
+    while (off < w->total_len) {
+        size_t rem = w->total_len - off;
+        size_t n = rem < w->chunk_len ? rem : w->chunk_len;
+        ssize_t wr = write(w->wr_fd, w->data + off, n);
+        if (wr < 0) {
+            if (errno == EINTR) continue;
+            break;
+        }
+        if (wr == 0) break;
+        off += (size_t)wr;
+    }
+    return NULL;
+}
+
+static uint64_t test_monotonic_ns(void) {
+    struct timespec ts = { 0, 0 };
+    (void)clock_gettime(CLOCK_MONOTONIC, &ts);
+    return (uint64_t)ts.tv_sec * 1000000000ULL + (uint64_t)ts.tv_nsec;
+}
+
+/* T15: Fastbootd high-speed 256KiB pipe drain, L878 underflow regression & slot-suffix edges */
+static void test_t15_fastbootd_highspeed_pipe_and_slot_edges(const char *td) {
+    char super_p[384], by_name[384], mapper_d[384], boot_b_p[420], err[128];
+    snprintf(super_p,  sizeof(super_p),  "%s/t15_super.img", td);
+    snprintf(by_name,  sizeof(by_name),  "%s/t15_byname", td);
+    snprintf(mapper_d, sizeof(mapper_d), "%s/t15_mapper", td);
+    (void)mkdir(by_name, 0755);
+    (void)mkdir(mapper_d, 0755);
+
+    snprintf(boot_b_p, sizeof(boot_b_p), "%s/boot_b", by_name);
+    uint8_t zero64k[65536];
+    memset(zero64k, 0, sizeof(zero64k));
+    write_file_bin(boot_b_p, zero64k, sizeof(zero64k));
+
+    T_ASSERT(rec_lp_init_empty_super_file(super_p, 64ULL * 1024ULL * 1024ULL, 65536U, 2U) == 0,
+             "t15 init 64 MiB super image");
+    rec_lp_metadata_t meta;
+    T_ASSERT(rec_lp_parse_super(super_p, 1U, &meta, err, sizeof(err)) == 0, "t15 parse super slot 1");
+    T_ASSERT(rec_lp_create_partition(&meta, "vendor_b", 4ULL * 1024ULL * 1024ULL, err, sizeof(err)) == 0 &&
+             rec_lp_create_partition(&meta, "sys_prod_b", 4ULL * 1024ULL * 1024ULL, err, sizeof(err)) == 0 &&
+             rec_lp_create_partition(&meta, "anco_hmos", 2ULL * 1024ULL * 1024ULL, err, sizeof(err)) == 0 &&
+             rec_lp_write_super_slot(super_p, 1U, &meta, err, sizeof(err)) == 0,
+             "t15 populate vendor_b, sys_prod_b, and unslotted anco_hmos");
+
+    rec_fastbootd_ctx_t fb;
+    T_ASSERT(rec_fastbootd_init(&fb, 20U * 1024U * 1024U, by_name, mapper_d, super_p) == 0,
+             "t15 init fastbootd with 20 MiB buffer");
+    dm_hook_capture_t dm_cap;
+    memset(&dm_cap, 0, sizeof(dm_cap));
+    fb.dm_test_hook = test_dm_hook;
+    fb.dm_test_ctx = &dm_cap;
+
+    /* 1. Slot-suffix edge matrix: zero double-suffix _b_b, accurate unslotted logical support */
+    char resp[FB_RESP_CAP];
+    (void)rec_fastbootd_handle_cmd(&fb, "getvar:has-slot:vendor", resp);
+    T_ASSERT(strcmp(resp, "OKAYyes") == 0, "has-slot:vendor == yes");
+    (void)rec_fastbootd_handle_cmd(&fb, "getvar:has-slot:vendor_b", resp);
+    T_ASSERT(strcmp(resp, "OKAYno") == 0, "has-slot:vendor_b == no (prevents vendor_b_b)");
+    (void)rec_fastbootd_handle_cmd(&fb, "getvar:has-slot:sys_prod", resp);
+    T_ASSERT(strcmp(resp, "OKAYyes") == 0, "has-slot:sys_prod == yes");
+    (void)rec_fastbootd_handle_cmd(&fb, "getvar:has-slot:sys_prod_b", resp);
+    T_ASSERT(strcmp(resp, "OKAYno") == 0, "has-slot:sys_prod_b == no (prevents sys_prod_b_b)");
+    (void)rec_fastbootd_handle_cmd(&fb, "getvar:has-slot:boot", resp);
+    T_ASSERT(strcmp(resp, "OKAYyes") == 0, "has-slot:boot == yes");
+    (void)rec_fastbootd_handle_cmd(&fb, "getvar:has-slot:boot_b", resp);
+    T_ASSERT(strcmp(resp, "OKAYno") == 0, "has-slot:boot_b == no");
+    (void)rec_fastbootd_handle_cmd(&fb, "getvar:has-slot:boot_a", resp);
+    T_ASSERT(strcmp(resp, "OKAYno") == 0, "has-slot:boot_a == no");
+    (void)rec_fastbootd_handle_cmd(&fb, "getvar:has-slot:anco_hmos", resp);
+    T_ASSERT(strcmp(resp, "OKAYno") == 0, "has-slot:anco_hmos == no for unslotted logical partition");
+    (void)rec_fastbootd_handle_cmd(&fb, "getvar:has-slot:super", resp);
+    T_ASSERT(strcmp(resp, "OKAYno") == 0, "has-slot:super == no");
+
+    (void)rec_fastbootd_handle_cmd(&fb, "getvar:is-logical:vendor_b", resp);
+    T_ASSERT(strcmp(resp, "OKAYyes") == 0, "is-logical:vendor_b == yes");
+    (void)rec_fastbootd_handle_cmd(&fb, "getvar:is-logical:vendor", resp);
+    T_ASSERT(strcmp(resp, "OKAYyes") == 0, "is-logical:vendor == yes");
+    (void)rec_fastbootd_handle_cmd(&fb, "getvar:is-logical:anco_hmos", resp);
+    T_ASSERT(strcmp(resp, "OKAYyes") == 0, "is-logical:anco_hmos == yes");
+    (void)rec_fastbootd_handle_cmd(&fb, "getvar:is-logical:vendor_b_b", resp);
+    T_ASSERT(strcmp(resp, "OKAYno") == 0, "is-logical:vendor_b_b == no");
+    (void)rec_fastbootd_handle_cmd(&fb, "getvar:is-logical:boot", resp);
+    T_ASSERT(strcmp(resp, "OKAYno") == 0, "is-logical:boot == no");
+
+    (void)rec_fastbootd_handle_cmd(&fb, "getvar:partition-size:vendor_b", resp);
+    T_ASSERT(strcmp(resp, "OKAY0x400000") == 0, "partition-size:vendor_b == 0x400000");
+    (void)rec_fastbootd_handle_cmd(&fb, "getvar:partition-size:vendor", resp);
+    T_ASSERT(strcmp(resp, "OKAY0x400000") == 0, "partition-size:vendor resolves to vendor_b 0x400000");
+    (void)rec_fastbootd_handle_cmd(&fb, "getvar:partition-size:vendor_b_b", resp);
+    T_ASSERT(strncmp(resp, "FAIL", 4) == 0, "partition-size:vendor_b_b rejected");
+    (void)rec_fastbootd_handle_cmd(&fb, "getvar:partition-type:vendor", resp);
+    T_ASSERT(strcmp(resp, "OKAYerofs") == 0, "partition-type:vendor == erofs");
+    (void)rec_fastbootd_handle_cmd(&fb, "getvar:partition-type:vendor_boot_b", resp);
+    T_ASSERT(strcmp(resp, "OKAYraw") == 0, "partition-type:vendor_boot_b == raw");
+
+    (void)rec_fastbootd_handle_cmd(&fb, "resize-logical-partition:vendor_b:6291456", resp);
+    T_ASSERT(strcmp(resp, "OKAY") == 0, "resize-logical-partition:vendor_b -> 6 MiB");
+    (void)rec_fastbootd_handle_cmd(&fb, "getvar:partition-size:vendor_b", resp);
+    T_ASSERT(strcmp(resp, "OKAY0x600000") == 0, "vendor_b resized to 0x600000");
+    (void)rec_fastbootd_handle_cmd(&fb, "resize-logical-partition:vendor:8388608", resp);
+    T_ASSERT(strcmp(resp, "OKAY") == 0, "resize-logical-partition:vendor resolves to vendor_b -> 8 MiB");
+    (void)rec_fastbootd_handle_cmd(&fb, "getvar:partition-size:vendor_b", resp);
+    T_ASSERT(strcmp(resp, "OKAY0x800000") == 0, "vendor_b resized to 0x800000");
+    (void)rec_fastbootd_handle_cmd(&fb, "resize-logical-partition:vendor_b_b:4194304", resp);
+    T_ASSERT(strncmp(resp, "FAIL", 4) == 0, "resize-logical-partition:vendor_b_b rejected");
+
+    /* 2. L878 unsigned underflow regression + zero command sticking across download tail */
+    int rx_p[2] = { -1, -1 };
+    int tx_p[2] = { -1, -1 };
+    T_ASSERT(pipe(rx_p) == 0 && pipe(tx_p) == 0, "t15 create rx/tx pipes");
+    int tuned_sz = xring_usb_tune_rx_pipe(rx_p[1]);
+    T_ASSERT(tuned_sz >= 65536, "xring_usb_tune_rx_pipe returns valid enlarged pipe size");
+    (void)fcntl(rx_p[0], F_SETFL, O_NONBLOCK);
+    (void)fcntl(tx_p[0], F_SETFL, O_NONBLOCK);
+
+    xring_usb_ctrl_t usb;
+    xring_usb_ctrl_init(&usb, td, td, td, NULL);
+    usb.mode = XRING_USB_MODE_FASTBOOT_FFS;
+    usb.ffs_rx_pipe_r = rx_p[0];
+    usb.ffs_ep_in = tx_p[1];
+
+    const size_t reg_len = 196693U; /* > 2x 64KiB, unaligned tail */
+    uint8_t *reg_data = (uint8_t *)malloc(reg_len);
+    T_ASSERT(reg_data != NULL, "alloc underflow regression payload");
+    for (size_t i = 0; i < reg_len; ++i) reg_data[i] = (uint8_t)((i * 131U + 17U) & 0xFFU);
+
+    char dl_cmd[32];
+    snprintf(dl_cmd, sizeof(dl_cmd), "download:%08zx", reg_len);
+    T_ASSERT(write(rx_p[1], dl_cmd, strlen(dl_cmd)) == (ssize_t)strlen(dl_cmd), "send download cmd");
+    T_ASSERT(xring_usb_step_fastboot_ffs(&usb, &fb) == 1, "step handles download cmd");
+    char tx_buf[128] = {0};
+    ssize_t tr = read(tx_p[0], tx_buf, sizeof(tx_buf) - 1U);
+    T_ASSERT(tr > 0 && strcmp(tx_buf, "DATA00030055") == 0 && fb.pending_dl_expect == reg_len,
+             "download handshake emits DATA00030055");
+
+    /* Wave 1: 120,000 B (> 50%, so dl_size > pending_dl_expect -> old code underflowed!) */
+    const size_t wave1 = 120000U;
+    T_ASSERT(write(rx_p[1], reg_data, wave1) == (ssize_t)wave1, "write wave1 crossing 50%");
+    T_ASSERT(xring_usb_step_fastboot_ffs(&usb, &fb) == 1 &&
+             fb.dl_size == wave1 && fb.pending_dl_expect == reg_len - wave1,
+             "wave1 drains cleanly past 50% without underflow");
+
+    /* Wave 2: remaining 76,693 B immediately followed by next fastboot command in same pipe */
+    const size_t wave2 = reg_len - wave1;
+    const char *next_cmd = "getvar:is-userspace";
+    T_ASSERT(write(rx_p[1], reg_data + wave1, wave2) == (ssize_t)wave2, "write wave2 exact tail");
+    T_ASSERT(write(rx_p[1], next_cmd, strlen(next_cmd)) == (ssize_t)strlen(next_cmd),
+             "pipeline next command immediately behind download tail");
+
+    T_ASSERT(xring_usb_step_fastboot_ffs(&usb, &fb) == 1 &&
+             fb.dl_size == reg_len && fb.pending_dl_expect == 0U,
+             "wave2 stops at exact pending_dl_expect boundary with zero over-read");
+    memset(tx_buf, 0, sizeof(tx_buf));
+    tr = read(tx_p[0], tx_buf, sizeof(tx_buf) - 1U);
+    T_ASSERT(tr > 0 && strcmp(tx_buf, "OKAY") == 0, "download completes with exact OKAY");
+    T_ASSERT(memcmp(fb.dl_buf, reg_data, reg_len) == 0, "196,693B downloaded payload byte-identical");
+
+    /* Pipelined command must remain completely intact and execute cleanly on next step */
+    T_ASSERT(xring_usb_step_fastboot_ffs(&usb, &fb) == 1, "pipelined getvar executes cleanly");
+    memset(tx_buf, 0, sizeof(tx_buf));
+    tr = read(tx_p[0], tx_buf, sizeof(tx_buf) - 1U);
+    T_ASSERT(tr > 0 && strcmp(tx_buf, "OKAYyes") == 0, "zero command sticking after download tail");
+
+    /* Flash via suffixed vendor_b, unsuffixed vendor, unslotted anco_hmos; block vendor_b_b & vendor_a */
+    (void)rec_fastbootd_handle_cmd(&fb, "flash:vendor_b_b", resp);
+    T_ASSERT(strncmp(resp, "FAIL", 4) == 0, "flash:vendor_b_b blocked");
+    (void)rec_fastbootd_handle_cmd(&fb, "flash:vendor_a", resp);
+    T_ASSERT(strncmp(resp, "FAIL", 4) == 0, "flash:vendor_a blocked");
+    (void)rec_fastbootd_handle_cmd(&fb, "flash:vendor_b", resp);
+    T_ASSERT(strcmp(resp, "OKAY") == 0, "flash:vendor_b succeeds");
+    (void)rec_fastbootd_handle_cmd(&fb, "flash:vendor", resp);
+    T_ASSERT(strcmp(resp, "OKAY") == 0, "flash:vendor resolves to vendor_b and succeeds");
+    (void)rec_fastbootd_handle_cmd(&fb, "flash:anco_hmos", resp);
+    T_ASSERT(strcmp(resp, "OKAY") == 0, "flash:anco_hmos succeeds");
+    free(reg_data);
+
+    /* 3. Real multi-MiB (16 MiB) continuous pipe streaming throughput & CRC32 integrity */
+    const size_t bench_len = 16U * 1024U * 1024U;
+    uint8_t *bench_data = (uint8_t *)malloc(bench_len);
+    T_ASSERT(bench_data != NULL, "alloc 16 MiB pipe benchmark buffer");
+    for (size_t i = 0; i < bench_len; i += 4096U) {
+        uint8_t v = (uint8_t)((i >> 12) & 0xFFU);
+        memset(bench_data + i, v, 4096U);
+        bench_data[i] = (uint8_t)(v ^ 0x5AU);
+        bench_data[i + 4095U] = (uint8_t)(v ^ 0xA5U);
+    }
+    uint32_t expect_crc = rec_crc32_update(0U, bench_data, bench_len);
+
+    snprintf(dl_cmd, sizeof(dl_cmd), "download:%08zx", bench_len);
+    T_ASSERT(write(rx_p[1], dl_cmd, strlen(dl_cmd)) == (ssize_t)strlen(dl_cmd), "send 16 MiB download cmd");
+    T_ASSERT(xring_usb_step_fastboot_ffs(&usb, &fb) == 1 && fb.pending_dl_expect == bench_len,
+             "16 MiB download handshake armed");
+    memset(tx_buf, 0, sizeof(tx_buf));
+    (void)read(tx_p[0], tx_buf, sizeof(tx_buf) - 1U);
+    T_ASSERT(strcmp(tx_buf, "DATA01000000") == 0, "16 MiB handshake DATA01000000");
+
+    fb_pipe_writer_arg_t warg = { rx_p[1], bench_data, bench_len, 256U * 1024U };
+    pthread_t wtid;
+    uint64_t t0_ns = test_monotonic_ns();
+    T_ASSERT(pthread_create(&wtid, NULL, fb_pipe_writer_thread, &warg) == 0, "spawn 16 MiB pipe writer");
+    uint32_t slices = 0U;
+    while (fb.pending_dl_expect > 0U && slices < 2000U) {
+        (void)xring_usb_step_fastboot_ffs(&usb, &fb);
+        slices++;
+    }
+    (void)pthread_join(wtid, NULL);
+    uint64_t dt_ns = test_monotonic_ns() - t0_ns;
+    if (dt_ns == 0ULL) dt_ns = 1ULL;
+    double elapsed_ms = (double)dt_ns / 1000000.0;
+    double mib_s = (16.0 * 1e9) / (double)dt_ns;
+    printf("FASTBOOTD_PIPE_BENCH bytes=%zu pipe_sz=%d slices=%u elapsed_ms=%.2f throughput_mib_s=%.1f\n",
+           bench_len, tuned_sz, slices, elapsed_ms, mib_s);
+
+    memset(tx_buf, 0, sizeof(tx_buf));
+    tr = read(tx_p[0], tx_buf, sizeof(tx_buf) - 1U);
+    T_ASSERT(fb.pending_dl_expect == 0U && fb.dl_size == bench_len &&
+             tr > 0 && strcmp(tx_buf, "OKAY") == 0,
+             "16 MiB pipe streaming completes with exact OKAY");
+    uint32_t got_crc = rec_crc32_update(0U, fb.dl_buf, fb.dl_size);
+    T_ASSERT(got_crc == expect_crc, "16 MiB streamed payload CRC32 matches 100%");
+
+    free(bench_data);
+    close(rx_p[0]);
+    close(rx_p[1]);
+    close(tx_p[0]);
+    close(tx_p[1]);
+    rec_fastbootd_free(&fb);
+}
+
+static uint32_t slow_ref_crc32(uint32_t crc_prev, const uint8_t *data, size_t len) {
+    uint32_t crc = ~crc_prev;
+    for (size_t i = 0; i < len; ++i) {
+        crc ^= (uint32_t)data[i];
+        for (int b = 0; b < 8; ++b) {
+            uint32_t mask = 0U - (crc & 1U);
+            crc = (crc >> 1) ^ (0xEDB88320U & mask);
+        }
+    }
+    return ~crc;
+}
+
+static void put_le64_t(uint8_t *p, uint64_t v) {
+    put_le32_t(p, (uint32_t)(v & 0xFFFFFFFFULL));
+    put_le32_t(p + 4, (uint32_t)(v >> 32));
+}
+
+static int t16_hdc_tx_sink(const rec_hdc_pkt_hdr_t *hdr,
+                           const uint8_t *payload, size_t payload_len,
+                           void *user_ctx) {
+    (void)hdr;
+    (void)payload;
+    (void)payload_len;
+    uint32_t *cnt = (uint32_t *)user_ctx;
+    if (cnt) (*cnt)++;
+    return 0;
+}
+
+/* T16: P0/P1 Full-Stack I/O Hardening (HDC partial-frame & batch drain, streaming >512MiB-ready
+ * sparse + large FILL + fail-closed corrupt sparse, ZIP64 + write_all, NIST SHA-256 & LUT CRC32,
+ * single-pass raw flash + 2MiB file copy) */
+static void test_t16_io_hardening_hdc_sparse_zip64_crypto_ota(const char *td) {
+    /* 1. NIST FIPS 180-4 SHA-256 vectors + slice-by-8 IEEE 802.3 CRC32 bit-exactness */
+    {
+        uint8_t d[32];
+        char hex[65];
+
+        rec_sha256_oneshot((const uint8_t *)"", 0U, d);
+        rec_hex_encode(d, 32U, hex);
+        T_ASSERT(strcmp(hex, "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855") == 0,
+                 "SHA-256 NIST vector empty string matches");
+
+        rec_sha256_oneshot((const uint8_t *)"abc", 3U, d);
+        rec_hex_encode(d, 32U, hex);
+        T_ASSERT(strcmp(hex, "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad") == 0,
+                 "SHA-256 NIST vector 'abc' matches");
+
+        const char *nist2 = "abcdbcdecdefdefgefghfghighijhijkijkljklmklmnlmnomnopnopq";
+        rec_sha256_oneshot((const uint8_t *)nist2, strlen(nist2), d);
+        rec_hex_encode(d, 32U, hex);
+        T_ASSERT(strcmp(hex, "248d6a61d20638b8e5c026930c3e6039a33ce45964ff2167f6ecedd419db06c1") == 0,
+                 "SHA-256 NIST vector 448-bit matches");
+
+        /* IEEE 802.3 CRC32 standard vector + misaligned incremental chunks */
+        T_ASSERT(rec_crc32_ieee((const uint8_t *)"123456789", 9U) == 0xCBF43926U,
+                 "CRC32 IEEE 802.3 check value 0xCBF43926 matches");
+        uint32_t inc = rec_crc32_update(0U, (const uint8_t *)"123", 3U);
+        inc = rec_crc32_update(inc, (const uint8_t *)"45", 2U);
+        inc = rec_crc32_update(inc, (const uint8_t *)"6789", 4U);
+        T_ASSERT(inc == 0xCBF43926U, "CRC32 incremental split matches 0xCBF43926");
+
+        uint8_t *rnd = (uint8_t *)malloc(65543U);
+        T_ASSERT(rnd != NULL, "alloc CRC32 verify buffer");
+        for (size_t i = 0; i < 65543U; ++i) rnd[i] = (uint8_t)((i * 73U + 19U) & 0xFFU);
+        static const size_t kLens[] = { 0U, 1U, 2U, 3U, 7U, 8U, 9U, 15U, 16U, 17U, 1023U, 65543U };
+        int crc_ok = 1;
+        for (size_t i = 0; i < sizeof(kLens) / sizeof(kLens[0]); ++i) {
+            if (rec_crc32_ieee(rnd, kLens[i]) != slow_ref_crc32(0U, rnd, kLens[i])) {
+                crc_ok = 0;
+                break;
+            }
+        }
+        T_ASSERT(crc_ok, "fast slice-by-8/hw CRC32 matches bit-by-bit reference across all lengths");
+        free(rnd);
+    }
+
+    /* 2. P0-1: HDC Sideload persistent partial-header/partial-payload resume & batch stream drain */
+    {
+        char hdc_stage[420];
+        snprintf(hdc_stage, sizeof(hdc_stage), "%s/t16_hdc_stage.bin", td);
+        int rx_p[2] = { -1, -1 };
+        T_ASSERT(pipe(rx_p) == 0, "t16 create HDC rx pipe");
+        (void)xring_usb_tune_rx_pipe(rx_p[1]);
+        (void)fcntl(rx_p[0], F_SETFL, O_NONBLOCK);
+
+        uint32_t tx_cnt = 0U;
+        rec_hdc_sideload_t sl;
+        T_ASSERT(rec_hdc_sideload_init(&sl, hdc_stage, 0, t16_hdc_tx_sink, &tx_cnt) == 0,
+                 "t16 init rec_hdc_sideload");
+
+        xring_usb_ctrl_t usb;
+        xring_usb_ctrl_init(&usb, td, td, td, NULL);
+        usb.mode = XRING_USB_MODE_HDC_SIDELOAD;
+        usb.ffs_rx_pipe_r = rx_p[0];
+
+        /* (a) Split 24B CNXN header into 11B + 13B across two separate step calls */
+        rec_hdc_pkt_hdr_t h_cnxn = { HDC_WIRE_CMD_CNXN, HDC_PROTO_VERSION, 65536U, 0U, 0U, 0U };
+        uint8_t raw24[24];
+        rec_hdc_pack_header(&h_cnxn, raw24);
+        T_ASSERT(write(rx_p[1], raw24, 11U) == 11, "write first 11B partial HDC header");
+        T_ASSERT(xring_usb_step_hdc_sideload(&usb, &sl) > 0 && usb.hdc_rx_hdr_got == 11U &&
+                 sl.state == REC_HDC_WAIT_HOST,
+                 "partial 11B HDC header preserved across timeout without desync");
+        T_ASSERT(write(rx_p[1], raw24 + 11U, 13U) == 13, "write remaining 13B HDC header");
+        T_ASSERT(xring_usb_step_hdc_sideload(&usb, &sl) > 0 && usb.hdc_rx_hdr_got == 0U &&
+                 sl.state == REC_HDC_CONNECTED,
+                 "resumed HDC header completes CNXN handshake cleanly");
+
+        /* (b) Split OPEN payload ("sideload:524288", 15B) across header + 7B + 8B */
+        const char *open_svc = "sideload:524288";
+        size_t open_len = strlen(open_svc);
+        rec_hdc_pkt_hdr_t h_open = {
+            HDC_WIRE_CMD_OPEN, 77U, 0U, (uint32_t)open_len,
+            rec_hdc_payload_checksum((const uint8_t *)open_svc, open_len), 0U
+        };
+        rec_hdc_pack_header(&h_open, raw24);
+        T_ASSERT(write(rx_p[1], raw24, 24U) == 24 && write(rx_p[1], open_svc, 7U) == 7,
+                 "write OPEN header + partial 7B payload");
+        T_ASSERT(xring_usb_step_hdc_sideload(&usb, &sl) > 0 &&
+                 usb.hdc_rx_hdr_got == 24U && usb.hdc_rx_pay_got == 7U &&
+                 sl.state == REC_HDC_CONNECTED,
+                 "partial HDC payload preserved across timeout without dropping frame");
+        T_ASSERT(write(rx_p[1], open_svc + 7U, open_len - 7U) == (ssize_t)(open_len - 7U),
+                 "write remaining 8B OPEN payload");
+        T_ASSERT(xring_usb_step_hdc_sideload(&usb, &sl) > 0 && sl.state == REC_HDC_STREAMING,
+                 "resumed OPEN payload enters REC_HDC_STREAMING cleanly");
+
+        /* (c) Batch-stream 8 x 64KiB = 512KiB WRTE frames over pipe */
+        const size_t total_pay = 524288U;
+        const size_t blk_pay = 65536U;
+        const size_t nframes = total_pay / blk_pay;
+        uint8_t *pay_all = (uint8_t *)malloc(total_pay);
+        uint8_t *wire_all = (uint8_t *)malloc(nframes * (24U + blk_pay));
+        T_ASSERT(pay_all != NULL && wire_all != NULL, "alloc 512KiB HDC batch buffers");
+        for (size_t i = 0; i < total_pay; ++i) pay_all[i] = (uint8_t)((i * 29U + 7U) & 0xFFU);
+        for (size_t f = 0; f < nframes; ++f) {
+            const uint8_t *seg = pay_all + f * blk_pay;
+            rec_hdc_pkt_hdr_t hw = {
+                HDC_WIRE_CMD_WRTE, 77U, 1U, (uint32_t)blk_pay,
+                rec_hdc_payload_checksum(seg, blk_pay), 0U
+            };
+            uint8_t *dst = wire_all + f * (24U + blk_pay);
+            rec_hdc_pack_header(&hw, dst);
+            memcpy(dst + 24U, seg, blk_pay);
+        }
+        fb_pipe_writer_arg_t warg = { rx_p[1], wire_all, nframes * (24U + blk_pay), 32768U };
+        pthread_t wtid;
+        T_ASSERT(pthread_create(&wtid, NULL, fb_pipe_writer_thread, &warg) == 0, "spawn HDC batch writer");
+        int guard = 0;
+        while (sl.state == REC_HDC_STREAMING && guard++ < 500) {
+            (void)xring_usb_step_hdc_sideload(&usb, &sl);
+        }
+        (void)pthread_join(wtid, NULL);
+        T_ASSERT(sl.state == REC_HDC_COMPLETED && sl.received_bytes == total_pay,
+                 "HDC batch drain completes all 8 frames (512KiB) cleanly");
+
+        uint8_t exp_sha[32], got_sha[32];
+        rec_sha256_oneshot(pay_all, total_pay, exp_sha);
+        uint8_t *staged = (uint8_t *)malloc(total_pay);
+        int sfd = open(hdc_stage, O_RDONLY | O_CLOEXEC);
+        T_ASSERT(staged != NULL && sfd >= 0 && read(sfd, staged, total_pay) == (ssize_t)total_pay,
+                 "read staged 512KiB HDC file");
+        if (sfd >= 0) close(sfd);
+        rec_sha256_oneshot(staged, total_pay, got_sha);
+        T_ASSERT(memcmp(exp_sha, got_sha, 32U) == 0, "HDC batch-received file SHA-256 100% identical");
+
+        free(staged);
+        free(wire_all);
+        free(pay_all);
+        rec_hdc_sideload_close(&sl);
+        usb.ffs_rx_pipe_r = -1;
+        xring_usb_ctrl_shutdown(&usb); /* verifies hdc_rx_buf freed cleanly under LSan */
+        close(rx_p[0]);
+        close(rx_p[1]);
+    }
+
+    /* 3. P0-2 + P0-3 + P1-1: Streaming Sparse (large >2MiB FILL + zero FILL + CRC32 + fail-closed
+     *    corrupt sparse NEVER falling back to RAW) & single-pass RAW flash + SHA256 */
+    {
+        char byn[384], boot_b[420], sp_file[420], bad_sp[420], raw_file[420], err[128];
+        snprintf(byn,      sizeof(byn),      "%s/t16_byn", td);
+        snprintf(boot_b,   sizeof(boot_b),   "%s/boot_b", byn);
+        snprintf(sp_file,  sizeof(sp_file),  "%s/t16_big.sparse.img", td);
+        snprintf(bad_sp,   sizeof(bad_sp),   "%s/t16_bad.sparse.img", td);
+        snprintf(raw_file, sizeof(raw_file), "%s/t16_raw3m.img", td);
+        (void)mkdir(byn, 0755);
+
+        /* Sparse layout: 4 blks RAW (16KiB) + 768 blks FILL 0xDEADBEEF (3MiB) +
+         * 640 blks FILL 0x00000000 (2.5MiB) + 4 blks DONT_CARE (16KiB) + CRC32 */
+        const uint32_t raw_blks  = 4U;
+        const uint32_t pat_blks  = 768U; /* 3 MiB (> 2 MiB io_buf) */
+        const uint32_t zero_blks = 640U; /* 2.5 MiB */
+        const uint32_t dc_blks   = 4U;
+        const uint32_t tot_blks  = raw_blks + pat_blks + zero_blks + dc_blks;
+        const size_t raw_bytes   = (size_t)raw_blks * 4096U;
+        const size_t sp_size     = 28U + (12U + raw_bytes) + 16U + 16U + 12U + 16U;
+
+        uint8_t *sp_buf = (uint8_t *)calloc(1U, sp_size);
+        T_ASSERT(sp_buf != NULL, "alloc streaming sparse test image");
+        uint8_t *raw_seg = (uint8_t *)malloc(raw_bytes);
+        T_ASSERT(raw_seg != NULL, "alloc sparse raw segment");
+        for (size_t i = 0; i < raw_bytes; ++i) raw_seg[i] = (uint8_t)((i * 37U + 5U) & 0xFFU);
+
+        uint8_t pat_blk[4096], zero_blk[4096];
+        memset(zero_blk, 0, sizeof(zero_blk));
+        for (size_t i = 0; i < 4096U; i += 4U) put_le32_t(pat_blk + i, 0xDEADBEEFU);
+
+        uint32_t crc = rec_crc32_update(0U, raw_seg, raw_bytes);
+        for (uint32_t b = 0; b < pat_blks; ++b) crc = rec_crc32_update(crc, pat_blk, 4096U);
+        for (uint32_t b = 0; b < zero_blks + dc_blks; ++b) crc = rec_crc32_update(crc, zero_blk, 4096U);
+
+        put_le32_t(sp_buf + 0,  FB_SPARSE_HEADER_MAGIC);
+        put_le16_t(sp_buf + 4,  1U);
+        put_le16_t(sp_buf + 6,  0U);
+        put_le16_t(sp_buf + 8,  28U);
+        put_le16_t(sp_buf + 10, 12U);
+        put_le32_t(sp_buf + 12, 4096U);
+        put_le32_t(sp_buf + 16, tot_blks);
+        put_le32_t(sp_buf + 20, 5U);
+        put_le32_t(sp_buf + 24, crc);
+
+        size_t o = 28U;
+        put_le16_t(sp_buf + o + 0, FB_CHUNK_TYPE_RAW);
+        put_le32_t(sp_buf + o + 4, raw_blks);
+        put_le32_t(sp_buf + o + 8, (uint32_t)(12U + raw_bytes));
+        memcpy(sp_buf + o + 12U, raw_seg, raw_bytes);
+        o += 12U + raw_bytes;
+
+        put_le16_t(sp_buf + o + 0, FB_CHUNK_TYPE_FILL);
+        put_le32_t(sp_buf + o + 4, pat_blks);
+        put_le32_t(sp_buf + o + 8, 16U);
+        put_le32_t(sp_buf + o + 12, 0xDEADBEEFU);
+        o += 16U;
+
+        put_le16_t(sp_buf + o + 0, FB_CHUNK_TYPE_FILL);
+        put_le32_t(sp_buf + o + 4, zero_blks);
+        put_le32_t(sp_buf + o + 8, 16U);
+        put_le32_t(sp_buf + o + 12, 0U);
+        o += 16U;
+
+        put_le16_t(sp_buf + o + 0, FB_CHUNK_TYPE_DONT_CARE);
+        put_le32_t(sp_buf + o + 4, dc_blks);
+        put_le32_t(sp_buf + o + 8, 12U);
+        o += 12U;
+
+        put_le16_t(sp_buf + o + 0, FB_CHUNK_TYPE_CRC32);
+        put_le32_t(sp_buf + o + 4, 0U);
+        put_le32_t(sp_buf + o + 8, 16U);
+        put_le32_t(sp_buf + o + 12, crc);
+        o += 16U;
+        T_ASSERT(o == sp_size, "constructed 5.5MiB multi-chunk sparse image");
+
+        write_file_bin(sp_file, sp_buf, sp_size);
+        write_file_bin(boot_b, zero_blk, 4096U);
+
+        char got_hex[65] = {0}, exp_hex[65] = {0};
+        uint8_t sp_sha[32];
+        rec_sha256_oneshot(sp_buf, sp_size, sp_sha);
+        rec_hex_encode(sp_sha, 32U, exp_hex);
+
+        uint64_t wr_bytes = 0ULL;
+        T_ASSERT(rec_storage_flash_image_ex(sp_file, "boot_b", 1, byn, NULL, NULL,
+                                            got_hex, &wr_bytes, err, sizeof(err)) == 0,
+                 "rec_storage_flash_image_ex streams large sparse image cleanly");
+        T_ASSERT(wr_bytes == (uint64_t)(raw_blks + pat_blks + zero_blks) * 4096ULL,
+                 "streaming sparse reports exact written bytes");
+        T_ASSERT(strcmp(got_hex, exp_hex) == 0, "streaming sparse source SHA-256 matches");
+
+        struct stat bst;
+        T_ASSERT(stat(boot_b, &bst) == 0 && (uint64_t)bst.st_size == (uint64_t)tot_blks * 4096ULL,
+                 "expanded target spans full 5.53MiB including DONT_CARE tail");
+        int bfd = open(boot_b, O_RDONLY | O_CLOEXEC);
+        uint8_t chk4k[4096];
+        T_ASSERT(bfd >= 0 &&
+                 pread(bfd, chk4k, 4096U, 0) == 4096 && memcmp(chk4k, raw_seg, 4096U) == 0 &&
+                 pread(bfd, chk4k, 4096U, (off_t)(raw_bytes + 2U * 1024U * 1024U)) == 4096 &&
+                 memcmp(chk4k, pat_blk, 4096U) == 0 &&
+                 pread(bfd, chk4k, 4096U, (off_t)(raw_bytes + (size_t)pat_blks * 4096U + 4096U)) == 4096 &&
+                 memcmp(chk4k, zero_blk, 4096U) == 0,
+                 "streaming sparse RAW, >2MiB FILL, and zero FILL bytes verified exact");
+        if (bfd >= 0) close(bfd);
+
+        /* Corrupt sparse image (valid magic, bad major_ver=9) MUST Fail-Closed & NEVER write RAW! */
+        uint8_t sentinel[4096];
+        memset(sentinel, 0xCCU, sizeof(sentinel));
+        write_file_bin(boot_b, sentinel, sizeof(sentinel));
+        put_le16_t(sp_buf + 4, 9U);
+        write_file_bin(bad_sp, sp_buf, 64U);
+        T_ASSERT(rec_storage_flash_image_ex(bad_sp, "boot_b", 0, byn, NULL, NULL,
+                                            got_hex, &wr_bytes, err, sizeof(err)) < 0,
+                 "corrupt sparse image fails closed");
+        bfd = open(boot_b, O_RDONLY | O_CLOEXEC);
+        T_ASSERT(bfd >= 0 && pread(bfd, chk4k, 4096U, 0) == 4096 && memcmp(chk4k, sentinel, 4096U) == 0,
+                 "corrupt sparse NEVER silently falls back to raw partition overwrite");
+        if (bfd >= 0) close(bfd);
+
+        /* Single-pass 3 MiB RAW flash + on-the-fly SHA-256 + 2 MiB rec_fm_copy_file */
+        const size_t raw3m_sz = 3U * 1024U * 1024U;
+        uint8_t *raw3m = (uint8_t *)malloc(raw3m_sz);
+        T_ASSERT(raw3m != NULL, "alloc 3MiB raw flash test buffer");
+        for (size_t i = 0; i < raw3m_sz; i += 4096U) {
+            memset(raw3m + i, (int)((i >> 12) & 0xFFU), 4096U);
+        }
+        write_file_bin(raw_file, raw3m, raw3m_sz);
+        uint8_t raw_sha[32];
+        rec_sha256_oneshot(raw3m, raw3m_sz, raw_sha);
+        rec_hex_encode(raw_sha, 32U, exp_hex);
+
+        T_ASSERT(rec_storage_flash_image_ex(raw_file, "boot_b", 1, byn, NULL, NULL,
+                                            got_hex, &wr_bytes, err, sizeof(err)) == 0 &&
+                 wr_bytes == raw3m_sz && strcmp(got_hex, exp_hex) == 0,
+                 "single-pass 2MiB raw flash matches exact bytes and on-the-fly SHA-256");
+
+        char copy_dst[420];
+        snprintf(copy_dst, sizeof(copy_dst), "%s/t16_copy3m.img", td);
+        T_ASSERT(rec_fm_copy_file(raw_file, copy_dst) == 0, "2MiB rec_fm_copy_file succeeds");
+        uint8_t *copied = (uint8_t *)malloc(raw3m_sz);
+        int cfd = open(copy_dst, O_RDONLY | O_CLOEXEC);
+        T_ASSERT(copied != NULL && cfd >= 0 && read(cfd, copied, raw3m_sz) == (ssize_t)raw3m_sz &&
+                 memcmp(copied, raw3m, raw3m_sz) == 0,
+                 "2MiB rec_fm_copy_file output byte-identical");
+        if (cfd >= 0) close(cfd);
+
+        free(copied);
+        free(raw3m);
+        free(raw_seg);
+        free(sp_buf);
+    }
+
+    /* 4. P0-4: ZIP64 extra field (0x0001) stored extraction + bad ZIP64 fail-closed */
+    {
+        char z_ok[420], z_bad[420], z_stage[420], z_ext_pay[480], st_msg[224];
+        snprintf(z_ok,      sizeof(z_ok),      "%s/t16_zip64_ok.zip", td);
+        snprintf(z_bad,     sizeof(z_bad),     "%s/t16_zip64_bad.zip", td);
+        snprintf(z_stage,   sizeof(z_stage),   "%s/t16_zip64_stage", td);
+        snprintf(z_ext_pay, sizeof(z_ext_pay), "%s/payload64k.bin", z_stage);
+
+        const char *n1 = "payload64k.bin";
+        const size_t pay_len = 65536U;
+        uint8_t *pay = (uint8_t *)malloc(pay_len);
+        T_ASSERT(pay != NULL, "alloc 64KiB ZIP64 test entry");
+        for (size_t i = 0; i < pay_len; ++i) pay[i] = (uint8_t)((i * 53U + 11U) & 0xFFU);
+        uint32_t crc1 = rec_crc32_ieee(pay, pay_len);
+
+        const char *n2 = "uniohos-module/install.sh";
+        const char *sh2 = "#!/bin/sh\nexit 0\n";
+        uint32_t crc2 = rec_crc32_ieee((const uint8_t *)sh2, strlen(sh2));
+
+        /* Entry 1 uses ZIP64 0x0001 extra field (20B: id=0x0001, sz=16, uncomp64, comp64) */
+        size_t e1_hdr_sz = 30U + strlen(n1) + 20U;
+        size_t e2_hdr_sz = 30U + strlen(n2);
+        size_t z_tot = e1_hdr_sz + pay_len + e2_hdr_sz + strlen(sh2);
+        uint8_t *zbuf = (uint8_t *)calloc(1U, z_tot);
+        T_ASSERT(zbuf != NULL, "alloc ZIP64 archive buffer");
+
+        size_t zp = 0U;
+        put_le32_t(zbuf + zp + 0,  0x04034B50U);
+        put_le16_t(zbuf + zp + 4,  45U); /* ZIP64 version needed */
+        put_le16_t(zbuf + zp + 8,  0U);  /* stored */
+        put_le32_t(zbuf + zp + 14, crc1);
+        put_le32_t(zbuf + zp + 18, 0xFFFFFFFFU); /* ZIP64 comp32 sentinel */
+        put_le32_t(zbuf + zp + 22, 0xFFFFFFFFU); /* ZIP64 uncomp32 sentinel */
+        put_le16_t(zbuf + zp + 26, (uint16_t)strlen(n1));
+        put_le16_t(zbuf + zp + 28, 20U);
+        memcpy(zbuf + zp + 30U, n1, strlen(n1));
+        size_t ex = zp + 30U + strlen(n1);
+        put_le16_t(zbuf + ex + 0,  0x0001U);
+        put_le16_t(zbuf + ex + 2,  16U);
+        put_le64_t(zbuf + ex + 4,  (uint64_t)pay_len);
+        put_le64_t(zbuf + ex + 12, (uint64_t)pay_len);
+        zp += e1_hdr_sz;
+        memcpy(zbuf + zp, pay, pay_len);
+        zp += pay_len;
+
+        put_le32_t(zbuf + zp + 0,  0x04034B50U);
+        put_le16_t(zbuf + zp + 4,  20U);
+        put_le16_t(zbuf + zp + 8,  0U);
+        put_le32_t(zbuf + zp + 14, crc2);
+        put_le32_t(zbuf + zp + 18, (uint32_t)strlen(sh2));
+        put_le32_t(zbuf + zp + 22, (uint32_t)strlen(sh2));
+        put_le16_t(zbuf + zp + 26, (uint16_t)strlen(n2));
+        put_le16_t(zbuf + zp + 28, 0U);
+        memcpy(zbuf + zp + 30U, n2, strlen(n2));
+        zp += e2_hdr_sz;
+        memcpy(zbuf + zp, sh2, strlen(sh2));
+        zp += strlen(sh2);
+        T_ASSERT(zp == z_tot, "assembled ZIP64 archive cleanly");
+
+        write_file_bin(z_ok, zbuf, z_tot);
+        T_ASSERT(rec_storage_install_zip_package(z_ok, NULL, 0, NULL, z_stage, st_msg, sizeof(st_msg)) == 0,
+                 "ZIP64 stored archive extracts and executes install.sh cleanly");
+        uint8_t *ext_got = (uint8_t *)malloc(pay_len);
+        int efd = open(z_ext_pay, O_RDONLY | O_CLOEXEC);
+        T_ASSERT(ext_got != NULL && efd >= 0 && read(efd, ext_got, pay_len) == (ssize_t)pay_len &&
+                 memcmp(ext_got, pay, pay_len) == 0,
+                 "ZIP64 extracted 64KiB payload byte-identical");
+        if (efd >= 0) close(efd);
+
+        /* Malformed ZIP64: comp32=0xFFFFFFFF without 0x0001 extra field -> Fail-Closed */
+        put_le16_t(zbuf + 28, 0U);
+        write_file_bin(z_bad, zbuf, 64U);
+        T_ASSERT(rec_storage_install_zip_package(z_bad, NULL, 0, NULL, z_stage, st_msg, sizeof(st_msg)) < 0,
+                 "malformed ZIP64 missing 0x0001 extra field fails closed");
+
+        free(ext_got);
+        free(zbuf);
+        free(pay);
+    }
+}
+
 int main(void) {
     printf("=== UniOHOS Recovery 3-Mode Host Verification Suite ===\n");
     fflush(stdout);
 
     int fd_before = count_open_fds();
 
-    char tmpl[] = "/tmp/uniohos_rec_test_XXXXXX";
+    const char *tmp_base = getenv("TMPDIR");
+    if (!tmp_base || !tmp_base[0] || strlen(tmp_base) > 180U) tmp_base = "/tmp";
+    char tmpl[256];
+    snprintf(tmpl, sizeof(tmpl), "%s/uniohos_rec_test_XXXXXX", tmp_base);
     char *td = mkdtemp(tmpl);
     if (!td) {
         fprintf(stderr, "mkdtemp failed\n");
@@ -2121,6 +2919,9 @@ int main(void) {
     test_t12_multicall_power_multisparse_and_ro_probe(td);
     test_t09_tsan_concurrency(td);
     test_t13_wifi_dhcp_and_wireless_hdc();
+    test_t14_cold_boot_topo_order_and_kmsg(td);
+    test_t15_fastbootd_highspeed_pipe_and_slot_edges(td);
+    test_t16_io_hardening_hdc_sparse_zip64_crypto_ota(td);
 
     int fd_after = count_open_fds();
     int fd_delta = (fd_before >= 0 && fd_after >= 0) ? (fd_after - fd_before) : 0;

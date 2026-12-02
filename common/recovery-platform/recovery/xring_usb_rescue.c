@@ -21,6 +21,35 @@
 #include <time.h>
 #include <unistd.h>
 
+#ifndef F_SETPIPE_SZ
+#define F_SETPIPE_SZ 1031
+#endif
+#ifndef F_GETPIPE_SZ
+#define F_GETPIPE_SZ 1032
+#endif
+
+static uint64_t usb_monotonic_ms(void) {
+    struct timespec ts = { 0, 0 };
+    (void)clock_gettime(CLOCK_MONOTONIC, &ts);
+    return (uint64_t)ts.tv_sec * 1000ULL + (uint64_t)(ts.tv_nsec / 1000000L);
+}
+
+int xring_usb_tune_rx_pipe(int pipe_wr_fd) {
+    if (pipe_wr_fd < 0) return -1;
+    static const int kPipeSizes[] = {
+        4 * 1024 * 1024,
+        2 * 1024 * 1024,
+        1 * 1024 * 1024,
+        512 * 1024
+    };
+    for (size_t i = 0; i < sizeof(kPipeSizes) / sizeof(kPipeSizes[0]); ++i) {
+        if (fcntl(pipe_wr_fd, F_SETPIPE_SZ, kPipeSizes[i]) >= 0) {
+            break;
+        }
+    }
+    return fcntl(pipe_wr_fd, F_GETPIPE_SZ);
+}
+
 static void rec_usb_logf(const char *fmt, ...) {
     char body[256];
     va_list ap;
@@ -108,6 +137,7 @@ static void start_ffs_rx_pump(xring_usb_ctrl_t *usb) {
     if (pipe(pfd) != 0) return;
     (void)fcntl(pfd[0], F_SETFD, FD_CLOEXEC);
     (void)fcntl(pfd[1], F_SETFD, FD_CLOEXEC);
+    (void)xring_usb_tune_rx_pipe(pfd[1]);
     int fl = fcntl(pfd[0], F_GETFL, 0);
     if (fl >= 0) (void)fcntl(pfd[0], F_SETFL, fl | O_NONBLOCK);
 
@@ -120,10 +150,27 @@ static void start_ffs_rx_pump(xring_usb_ctrl_t *usb) {
     if (pid == 0) {
         close(pfd[0]);
         int ep_fd = usb->ffs_ep_out;
-        uint8_t buf[16384];
+        size_t chunk_sz = 256U * 1024U;
+        uint8_t *heap_buf = (uint8_t *)malloc(chunk_sz);
+        if (!heap_buf) {
+            chunk_sz = 64U * 1024U;
+            heap_buf = (uint8_t *)malloc(chunk_sz);
+        }
+        if (!heap_buf) {
+            chunk_sz = 16U * 1024U;
+            heap_buf = (uint8_t *)malloc(chunk_sz);
+        }
+        uint8_t fallback_buf[16384];
+        uint8_t *buf = heap_buf ? heap_buf : fallback_buf;
+        if (!heap_buf) chunk_sz = sizeof(fallback_buf);
+
         for (;;) {
-            ssize_t r = read(ep_fd, buf, sizeof(buf));
+            ssize_t r = read(ep_fd, buf, chunk_sz);
             if (r < 0) {
+                if (errno == ENOMEM && chunk_sz > 16384U) {
+                    chunk_sz = (chunk_sz > 65536U) ? 65536U : 16384U;
+                    continue;
+                }
                 if (errno == EINTR || errno == EAGAIN) {
                     struct timespec ts = { 0, 5 * 1000 * 1000L };
                     nanosleep(&ts, NULL);
@@ -146,11 +193,14 @@ static void start_ffs_rx_pump(xring_usb_ctrl_t *usb) {
                 ssize_t w = write(pfd[1], buf + off, (size_t)r - off);
                 if (w <= 0) {
                     if (w < 0 && errno == EINTR) continue;
+                    free(heap_buf);
+                    close(pfd[1]);
                     _exit(0);
                 }
                 off += (size_t)w;
             }
         }
+        free(heap_buf);
         close(pfd[1]);
         _exit(0);
     }
@@ -165,6 +215,12 @@ static void close_ffs_endpoints(xring_usb_ctrl_t *usb) {
     if (usb->ffs_ep_in >= 0)  { close(usb->ffs_ep_in);  usb->ffs_ep_in = -1; }
     if (usb->ffs_ep_out >= 0) { close(usb->ffs_ep_out); usb->ffs_ep_out = -1; }
     if (usb->ffs_ep0 >= 0)    { close(usb->ffs_ep0);    usb->ffs_ep0 = -1; }
+    free(usb->hdc_rx_buf);
+    usb->hdc_rx_buf = NULL;
+    usb->hdc_rx_buf_cap = 0U;
+    usb->hdc_rx_hdr_got = 0U;
+    usb->hdc_rx_pay_got = 0U;
+    memset(&usb->hdc_rx_cur_hdr, 0, sizeof(usb->hdc_rx_cur_hdr));
 }
 
 static int read_small_text_file(const char *path, char *buf, size_t cap) {
@@ -374,7 +430,7 @@ static int setup_gadget_common_skeleton(const xring_usb_ctrl_t *usb,
     snprintf(p, sizeof(p), "%s/idVendor", g1);        (void)write_text_file(p, id_vendor);
     snprintf(p, sizeof(p), "%s/idProduct", g1);       (void)write_text_file(p, id_product);
     snprintf(p, sizeof(p), "%s/bcdDevice", g1);       (void)write_text_file(p, "0x0100\n");
-    snprintf(p, sizeof(p), "%s/bcdUSB", g1);          (void)write_text_file(p, "0x0200\n");
+    snprintf(p, sizeof(p), "%s/bcdUSB", g1);          (void)write_text_file(p, "0x0320\n");
     snprintf(p, sizeof(p), "%s/bDeviceClass", g1);    (void)write_text_file(p, dev_class);
     snprintf(p, sizeof(p), "%s/bDeviceSubClass", g1); (void)write_text_file(p, "0x00\n");
     snprintf(p, sizeof(p), "%s/bDeviceProtocol", g1); (void)write_text_file(p, "0x00\n");
@@ -863,31 +919,47 @@ int xring_usb_step_fastboot_ffs(xring_usb_ctrl_t *usb, rec_fastbootd_ctx_t *fb) 
     if (rx_fd < 0) return 0;
 
     struct pollfd pfd = { rx_fd, POLLIN, 0 };
-    if (poll(&pfd, 1, 0) <= 0 || !(pfd.revents & POLLIN)) {
+    int entry_timeout_ms = (fb->pending_dl_expect > 0U) ? 2 : 0;
+    if (poll(&pfd, 1U, entry_timeout_ms) <= 0 || !(pfd.revents & POLLIN)) {
         return 0;
     }
 
-    if (fb->pending_dl_expect > 0) {
+    if (fb->pending_dl_expect > 0U) {
+        static uint8_t s_fb_rx_chunk[256U * 1024U];
+        const uint64_t slice_start_ms = usb_monotonic_ms();
         int handled = 0;
-        for (int burst = 0; burst < 64 && fb->pending_dl_expect > 0; ++burst) {
-            if (burst > 0) {
+        for (;;) {
+            if (fb->pending_dl_expect == 0U) break;
+            if (handled) {
+                if (usb_monotonic_ms() - slice_start_ms >= 40ULL) break;
                 struct pollfd bpfd = { rx_fd, POLLIN, 0 };
-                if (poll(&bpfd, 1, 0) <= 0 || !(bpfd.revents & POLLIN)) break;
+                if (poll(&bpfd, 1U, 2) <= 0 || !(bpfd.revents & POLLIN)) break;
             }
-            uint8_t chunk[65536];
-            size_t rem = fb->pending_dl_expect - fb->dl_size;
-            size_t ask = rem < sizeof(chunk) ? rem : sizeof(chunk);
-            ssize_t r = read(rx_fd, chunk, ask);
-            if (r <= 0) break;
+            size_t rem = fb->pending_dl_expect;
+            size_t ask = rem < sizeof(s_fb_rx_chunk) ? rem : sizeof(s_fb_rx_chunk);
+            ssize_t r = read(rx_fd, s_fb_rx_chunk, ask);
+            if (r < 0) {
+                if (errno == EINTR) continue;
+                if (errno == EAGAIN) {
+                    if (usb_monotonic_ms() - slice_start_ms >= 40ULL) break;
+                    struct pollfd epfd = { rx_fd, POLLIN, 0 };
+                    if (poll(&epfd, 1U, 2) <= 0 || !(epfd.revents & POLLIN)) break;
+                    continue;
+                }
+                break;
+            }
+            if (r == 0) break;
             handled = 1;
 
             char resp[FB_RESP_CAP] = {0};
-            int done = rec_fastbootd_feed_download(fb, chunk, (size_t)r, resp);
-            if (done != 0 && resp[0]) {
-                send_fb_packet(usb->ffs_ep_in, resp);
-                snprintf(usb->last_fb_summary, sizeof(usb->last_fb_summary),
-                         "download %zu MiB -> %s",
-                         fb->dl_size / (1024U * 1024U), resp);
+            int done = rec_fastbootd_feed_download(fb, s_fb_rx_chunk, (size_t)r, resp);
+            if (done != 0) {
+                if (resp[0]) {
+                    send_fb_packet(usb->ffs_ep_in, resp);
+                    snprintf(usb->last_fb_summary, sizeof(usb->last_fb_summary),
+                             "download %zu MiB -> %s",
+                             fb->dl_size / (1024U * 1024U), resp);
+                }
                 break;
             }
         }
@@ -1034,52 +1106,99 @@ int xring_usb_step_hdc_sideload(xring_usb_ctrl_t *usb, rec_hdc_sideload_t *sl) {
     if (rx_fd < 0) return 0;
 
     struct pollfd pfd = { rx_fd, POLLIN, 0 };
-    if (poll(&pfd, 1U, 0) <= 0 || !(pfd.revents & POLLIN)) {
+    int entry_to = (sl->state == REC_HDC_STREAMING) ? 2 : 0;
+    if (poll(&pfd, 1U, entry_to) <= 0 || !(pfd.revents & POLLIN)) {
         return 0;
     }
 
-    uint8_t raw_hdr[24];
-    size_t hgot = 0U;
-    while (hgot < sizeof(raw_hdr)) {
-        ssize_t hr = read(rx_fd, raw_hdr + hgot, sizeof(raw_hdr) - hgot);
-        if (hr > 0) {
-            hgot += (size_t)hr;
-            continue;
+    const uint64_t slice_start_ms = usb_monotonic_ms();
+    int frames_done = 0;
+    int progress = 0;
+
+    for (;;) {
+        if (sl->state == REC_HDC_COMPLETED || sl->state == REC_HDC_FAILED) break;
+        if (progress) {
+            if (usb_monotonic_ms() - slice_start_ms >= 40ULL) break;
+            struct pollfd bpfd = { rx_fd, POLLIN, 0 };
+            int wait_ms = (sl->state == REC_HDC_STREAMING ||
+                           usb->hdc_rx_hdr_got > 0U || usb->hdc_rx_pay_got > 0U) ? 2 : 0;
+            if (poll(&bpfd, 1U, wait_ms) <= 0 || !(bpfd.revents & POLLIN)) break;
         }
-        if (hr < 0 && errno == EINTR) continue;
-        if (hgot == 0U) return 0;
-        struct pollfd hpfd = { rx_fd, POLLIN, 0 };
-        if (poll(&hpfd, 1U, 50) <= 0 || !(hpfd.revents & POLLIN)) break;
-    }
-    if (hgot != sizeof(raw_hdr)) return 0;
 
-    rec_hdc_pkt_hdr_t hdr;
-    if (rec_hdc_unpack_header(raw_hdr, &hdr) != 0) return -1;
-
-    uint8_t *payload = NULL;
-    if (hdr.data_length > 0U) {
-        payload = (uint8_t *)malloc(hdr.data_length);
-        if (!payload) return -2;
-        size_t got = 0U;
-        while (got < hdr.data_length) {
-            struct pollfd dpfd = { rx_fd, POLLIN, 0 };
-            if (poll(&dpfd, 1U, 250) <= 0 || !(dpfd.revents & POLLIN)) break;
-            ssize_t r = read(rx_fd, payload + got, hdr.data_length - got);
-            if (r <= 0) {
-                if (r < 0 && (errno == EINTR || errno == EAGAIN)) continue;
-                break;
+        /* Phase A: Assemble 24-byte wire header persistently (never drop partial bytes!) */
+        while (usb->hdc_rx_hdr_got < sizeof(usb->hdc_rx_hdr)) {
+            ssize_t hr = read(rx_fd,
+                              usb->hdc_rx_hdr + usb->hdc_rx_hdr_got,
+                              sizeof(usb->hdc_rx_hdr) - usb->hdc_rx_hdr_got);
+            if (hr > 0) {
+                usb->hdc_rx_hdr_got += (size_t)hr;
+                progress = 1;
+                continue;
             }
-            got += (size_t)r;
+            if (hr < 0 && errno == EINTR) continue;
+            if (hr < 0 && errno == EAGAIN) {
+                if (usb_monotonic_ms() - slice_start_ms < 40ULL) {
+                    struct pollfd hpfd = { rx_fd, POLLIN, 0 };
+                    if (poll(&hpfd, 1U, 2) > 0 && (hpfd.revents & POLLIN)) continue;
+                }
+            }
+            return frames_done > 0 ? frames_done : progress;
         }
-        if (got != hdr.data_length) {
-            free(payload);
-            return -3;
+
+        if (usb->hdc_rx_pay_got == 0U) {
+            if (rec_hdc_unpack_header(usb->hdc_rx_hdr, &usb->hdc_rx_cur_hdr) != 0) {
+                usb->hdc_rx_hdr_got = 0U;
+                usb->hdc_rx_pay_got = 0U;
+                return -1;
+            }
+            if (usb->hdc_rx_cur_hdr.data_length > usb->hdc_rx_buf_cap) {
+                size_t want = usb->hdc_rx_cur_hdr.data_length;
+                if (want < 256U * 1024U) want = 256U * 1024U;
+                uint8_t *nb = (uint8_t *)realloc(usb->hdc_rx_buf, want);
+                if (!nb) {
+                    usb->hdc_rx_hdr_got = 0U;
+                    usb->hdc_rx_pay_got = 0U;
+                    return -2;
+                }
+                usb->hdc_rx_buf = nb;
+                usb->hdc_rx_buf_cap = want;
+            }
         }
+
+        /* Phase B: Assemble payload persistently into reusable buffer */
+        while (usb->hdc_rx_pay_got < usb->hdc_rx_cur_hdr.data_length) {
+            size_t rem = usb->hdc_rx_cur_hdr.data_length - usb->hdc_rx_pay_got;
+            ssize_t pr = read(rx_fd, usb->hdc_rx_buf + usb->hdc_rx_pay_got, rem);
+            if (pr > 0) {
+                usb->hdc_rx_pay_got += (size_t)pr;
+                progress = 1;
+                continue;
+            }
+            if (pr < 0 && errno == EINTR) continue;
+            if (pr < 0 && errno == EAGAIN) {
+                if (usb_monotonic_ms() - slice_start_ms < 40ULL) {
+                    struct pollfd dpfd = { rx_fd, POLLIN, 0 };
+                    if (poll(&dpfd, 1U, 2) > 0 && (dpfd.revents & POLLIN)) continue;
+                }
+            }
+            return frames_done > 0 ? frames_done : progress;
+        }
+
+        /* Phase C: Complete frame assembled; reset parser before dispatching */
+        rec_hdc_pkt_hdr_t frame_hdr = usb->hdc_rx_cur_hdr;
+        uint32_t pay_len = frame_hdr.data_length;
+        usb->hdc_rx_hdr_got = 0U;
+        usb->hdc_rx_pay_got = 0U;
+
+        int rc = rec_hdc_sideload_feed_packet(sl, &frame_hdr,
+                                              pay_len > 0U ? usb->hdc_rx_buf : NULL,
+                                              pay_len);
+        if (rc != 0) return rc;
+        frames_done++;
+        progress = 1;
     }
 
-    int rc = rec_hdc_sideload_feed_packet(sl, &hdr, payload, hdr.data_length);
-    free(payload);
-    return (rc == 0) ? 1 : rc;
+    return frames_done > 0 ? frames_done : progress;
 }
 
 int xring_usb_exit_hdc_to_rescue(xring_usb_ctrl_t *usb,

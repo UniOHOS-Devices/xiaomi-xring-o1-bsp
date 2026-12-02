@@ -45,6 +45,11 @@ int xring_populate_sysfs_dev_nodes(const char *sys_root, const char *dev_dir);
 int xring_parse_hwid_bootconfig(const char *bootconfig_text,
                                 char *out_params, size_t out_cap);
 
+/* Format lightweight non-blocking `/dev/kmsg` progress sentinel `<6>[p1 idx/total] mod.ko\n` */
+int xring_kmod_format_kmsg_progress(const char *phase_tag, uint32_t idx,
+                                    uint32_t total, const char *ko_base,
+                                    char *out_buf, size_t out_cap);
+
 /* Load 15-module UFS + Watchdog PM Guard closure for `stage1-init` v22 */
 int xring_load_stage1_ufs_wdt_modules(const char *mod_root,
                                       const char *bootconfig_path,

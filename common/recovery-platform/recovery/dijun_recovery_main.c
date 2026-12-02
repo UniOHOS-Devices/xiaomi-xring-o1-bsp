@@ -37,6 +37,8 @@
 #include <string.h>
 #include <sys/mount.h>
 #include <sys/stat.h>
+#include <sys/statvfs.h>
+#include <sys/sysmacros.h>
 #include <time.h>
 #include <unistd.h>
 
@@ -45,6 +47,10 @@
 #define REC_DEFAULT_PUB_DER      "/res/sovereign_ota_pub.der"
 #define REC_LOG_FILE_PATH        "/tmp/recovery.log"
 #define REC_HDC_STAGE_PKG        "/tmp/hdc_sideload_pkg.bin"
+#define REC_HDC_STAGE_DATA_DIR   "/data/cache/recovery"
+#define REC_HDC_STAGE_DATA_PKG   "/data/cache/recovery/hdc_sideload_pkg.bin"
+#define REC_ZIP_STAGE_DATA_DIR   "/data/cache/recovery/rec_zip_stage"
+#define REC_ZIP_STAGE_TMP_DIR    "/tmp/rec_zip_stage"
 #define REC_DATA_MNT_DIR         "/data"
 #define REC_OTG_MNT_DIR          "/mnt/otg"
 #define REC_DIJUN_VENDOR_DIR     "/data/vendor/dijun"
@@ -74,6 +80,8 @@ typedef struct {
     int otg_mounted;
     char running_slot[8];
     char next_boot_slot[8];
+    char hdc_stage_pkg[256];
+    char zip_stage_dir[256];
 } rec_runtime_t;
 
 static uint64_t monotonic_ms(void) {
@@ -176,6 +184,16 @@ static void mount_early_filesystems(void) {
     (void)mount("proc",   "/proc", "proc",  MS_NOSUID | MS_NODEV | MS_NOEXEC, NULL);
     (void)mount("sysfs",  "/sys",  "sysfs", MS_NOSUID | MS_NODEV | MS_NOEXEC, NULL);
     (void)mount("tmpfs",  "/dev",  "tmpfs", MS_NOSUID, "size=32M,mode=0755");
+    (void)mknod("/dev/kmsg", S_IFCHR | 0600U, makedev(1U, 11U));
+    {
+        int kfd = open("/dev/kmsg", O_WRONLY | O_NONBLOCK | O_CLOEXEC);
+        if (kfd >= 0) {
+            static const char kColdEnter[] = "<6>UNIOHOS_COLD_INIT_ENTER\n";
+            ssize_t wr = write(kfd, kColdEnter, sizeof(kColdEnter) - 1U);
+            (void)wr;
+            close(kfd);
+        }
+    }
     (void)mount("tmpfs",  "/tmp",  "tmpfs", MS_NOSUID | MS_NODEV, "size=96M,mode=0755");
     (void)mkdir("/dev/pts", 0755);
     (void)chmod("/dev/pts", 0755);
@@ -192,6 +210,33 @@ static void refresh_mount_table_to_ui(rec_runtime_t *rt) {
         rt->otg_mounted  = tbl.mounted[REC_MNT_ID_USB_OTG];
         rec_ui_set_mounts(&rt->ui, &tbl);
     }
+}
+
+static uint64_t fs_avail_bytes(const char *dir_path) {
+    struct statvfs sv;
+    if (!dir_path || !dir_path[0] || statvfs(dir_path, &sv) != 0) return 0ULL;
+    return (uint64_t)sv.f_bavail * (uint64_t)sv.f_frsize;
+}
+
+static int select_recovery_stage_paths(rec_runtime_t *rt, uint64_t min_data_bytes,
+                                       char *pkg_out, size_t pkg_cap,
+                                       char *zip_out, size_t zip_cap) {
+    if (rt && rt->data_mounted && fs_avail_bytes(REC_DATA_MNT_DIR) >= min_data_bytes) {
+        if (mkdir_p_path(REC_HDC_STAGE_DATA_DIR, 0755) == 0) {
+            if (pkg_out && pkg_cap > 0U) snprintf(pkg_out, pkg_cap, "%s", REC_HDC_STAGE_DATA_PKG);
+            if (zip_out && zip_cap > 0U) snprintf(zip_out, zip_cap, "%s", REC_ZIP_STAGE_DATA_DIR);
+            return 0;
+        }
+    }
+    uint64_t tmp_free = fs_avail_bytes("/tmp");
+    if (tmp_free < 32ULL * 1024ULL * 1024ULL) {
+        rec_logf("stage path rejected: /tmp free=%llu MiB < 32 MiB and /data unavailable",
+                 (unsigned long long)(tmp_free / (1024ULL * 1024ULL)));
+        return -1;
+    }
+    if (pkg_out && pkg_cap > 0U) snprintf(pkg_out, pkg_cap, "%s", REC_HDC_STAGE_PKG);
+    if (zip_out && zip_cap > 0U) snprintf(zip_out, zip_cap, "%s", REC_ZIP_STAGE_TMP_DIR);
+    return 0;
 }
 
 static int try_mount_userdata_rw(rec_runtime_t *rt) {
@@ -648,11 +693,18 @@ static void execute_confirmed_task(rec_runtime_t *rt) {
         case REC_TASK_FLASH_ZIP: {
             ensure_logical_mapper_ready(rt);
             (void)try_mount_userdata_rw(rt);
+            char zstage[256] = REC_ZIP_STAGE_TMP_DIR;
+            if (select_recovery_stage_paths(rt, 128ULL * 1024ULL * 1024ULL,
+                                            NULL, 0U, zstage, sizeof(zstage)) != 0) {
+                snprintf(err, sizeof(err), "临时空间不足，无法解压安装包");
+                rc = -3;
+                break;
+            }
             task_progress_bridge(30U, "正在解析与执行安装包...", rt);
             rc = rec_storage_install_zip_package(
                 rt->ui.selected_flash_file, REC_DEFAULT_PUB_DER,
                 rt->ui.flash_verify_enabled, "/dev/block/by-name",
-                "/tmp/rec_zip_stage", err, sizeof(err));
+                zstage, err, sizeof(err));
             if (rc == 0) {
                 (void)rec_bcb_clear("/dev/block/by-name/misc");
                 rec_ui_update_task_progress(&rt->ui, 0, 0, 100U, err, err);
@@ -821,8 +873,14 @@ static void handle_ui_action(rec_runtime_t *rt, rec_ui_action_t act) {
 
         /* === Native HDC Sideload & Fastbootd === */
         case REC_ACT_OPEN_HDC_SIDELOAD:
+            if (select_recovery_stage_paths(rt, 256ULL * 1024ULL * 1024ULL,
+                                            rt->hdc_stage_pkg, sizeof(rt->hdc_stage_pkg),
+                                            rt->zip_stage_dir, sizeof(rt->zip_stage_dir)) != 0) {
+                snprintf(rt->hdc_stage_pkg, sizeof(rt->hdc_stage_pkg), "%s", REC_HDC_STAGE_PKG);
+                snprintf(rt->zip_stage_dir, sizeof(rt->zip_stage_dir), "%s", REC_ZIP_STAGE_TMP_DIR);
+            }
             (void)xring_usb_enter_hdc_sideload(&rt->usb, &rt->hdc_sl,
-                                               REC_HDC_STAGE_PKG, rt->ui.hdc_verify_enabled);
+                                               rt->hdc_stage_pkg, rt->ui.hdc_verify_enabled);
             rec_screen_guard_set_task_inhibit(&rt->ui.screen_guard, 1, monotonic_ms());
             rec_ui_update_hdc_state(&rt->ui, 0, 0U, NULL, rt->hdc_sl.log_buf);
             rec_ui_show_view(&rt->ui, REC_VIEW_HDC_SIDELOAD);
@@ -1665,10 +1723,13 @@ int main(int argc, char **argv) {
     }
 
     /* 120fps (`8ms`) Main Event Loop */
-    uint64_t last_tick_ms = monotonic_ms();
-    uint64_t last_wdt_ms  = last_tick_ms;
-    uint64_t last_tel_ms  = last_tick_ms;
-    uint64_t last_als_ms  = last_tick_ms;
+    uint64_t last_tick_ms      = monotonic_ms();
+    uint64_t last_wdt_ms       = last_tick_ms;
+    uint64_t last_tel_ms       = last_tick_ms;
+    uint64_t last_als_ms       = last_tick_ms;
+    uint64_t last_fb_ui_ms     = 0ULL;
+    uint64_t last_hdc_ui_ms    = 0ULL;
+    uint64_t last_ui_render_ms = last_tick_ms;
 
     for (;;) {
         uint64_t now = monotonic_ms();
@@ -1781,12 +1842,18 @@ int main(int argc, char **argv) {
         rec_ui_set_pointer(&rt->ui, lv_x, lv_y, lv_pressed);
 
         /* Step active USB protocol (`Fastbootd` or `HDC Sideload`) */
+        int fb_dl_active = 0;
         if (rt->usb.mode == XRING_USB_MODE_FASTBOOT_FFS && rt->fastbootd_inited) {
             if (xring_usb_step_fastboot_ffs(&rt->usb, &rt->fastbootd)) {
-                rt->ui.screen_guard.last_activity_ms = now;
-                uint64_t mib = (uint64_t)(rt->fastbootd.dl_cap / (1024ULL * 1024ULL));
-                rec_ui_update_fastbootd_info(&rt->ui, mib, rt->fastbootd.flash_ok_count,
-                                             rt->usb.last_fb_summary);
+                uint64_t after_fb = monotonic_ms();
+                rt->ui.screen_guard.last_activity_ms = after_fb;
+                int still_dl = (rt->fastbootd.pending_dl_expect > 0U);
+                if (!still_dl || after_fb - last_fb_ui_ms >= 100ULL) {
+                    uint64_t mib = (uint64_t)(rt->fastbootd.dl_cap / (1024ULL * 1024ULL));
+                    rec_ui_update_fastbootd_info(&rt->ui, mib, rt->fastbootd.flash_ok_count,
+                                                 rt->usb.last_fb_summary);
+                    last_fb_ui_ms = after_fb;
+                }
                 if (rt->fastbootd.request_exit_mode == FB_EXIT_REBOOT_SYSTEM) {
                     handle_ui_action(rt, REC_ACT_REBOOT_SYSTEM);
                 } else if (rt->fastbootd.request_exit_mode == FB_EXIT_REBOOT_BOOTLOADER) {
@@ -1805,22 +1872,31 @@ int main(int argc, char **argv) {
                     handle_ui_action(rt, REC_ACT_EXIT_FASTBOOTD);
                 }
             }
+            fb_dl_active = (rt->usb.mode == XRING_USB_MODE_FASTBOOT_FFS &&
+                            rt->fastbootd_inited &&
+                            rt->fastbootd.pending_dl_expect > 0U);
         } else if (rt->usb.mode == XRING_USB_MODE_HDC_SIDELOAD) {
             if (xring_usb_step_hdc_sideload(&rt->usb, &rt->hdc_sl) > 0) {
-                rt->ui.screen_guard.last_activity_ms = now;
+                uint64_t after_hdc = monotonic_ms();
+                rt->ui.screen_guard.last_activity_ms = after_hdc;
                 if (rt->hdc_sl.state == REC_HDC_STREAMING || rt->hdc_sl.state == REC_HDC_CONNECTED) {
-                    uint32_t spct = (rt->hdc_sl.progress_pct * 70U) / 100U;
-                    if (spct == 0U) spct = 2U;
-                    rec_ui_update_hdc_state(&rt->ui, 1, spct, "正在接收升级包", rt->hdc_sl.log_buf);
+                    if (rt->hdc_sl.state != REC_HDC_STREAMING || after_hdc - last_hdc_ui_ms >= 100ULL) {
+                        uint32_t spct = (rt->hdc_sl.progress_pct * 70U) / 100U;
+                        if (spct == 0U) spct = 2U;
+                        rec_ui_update_hdc_state(&rt->ui, 1, spct, "正在接收升级包", rt->hdc_sl.log_buf);
+                        last_hdc_ui_ms = after_hdc;
+                    }
                 } else if (rt->hdc_sl.state == REC_HDC_COMPLETED) {
                     rec_ui_update_hdc_state(&rt->ui, 1, 78U, "正在校验", rt->hdc_sl.log_buf);
                     rec_ui_tick(&rt->ui, 8U);
                     ensure_logical_mapper_ready(rt);
                     char ist[224] = {0};
+                    const char *pkg_p = rt->hdc_stage_pkg[0] ? rt->hdc_stage_pkg : REC_HDC_STAGE_PKG;
+                    const char *zip_d = rt->zip_stage_dir[0] ? rt->zip_stage_dir : REC_ZIP_STAGE_TMP_DIR;
                     int irc = rec_storage_install_zip_package(
-                        REC_HDC_STAGE_PKG, REC_DEFAULT_PUB_DER,
+                        pkg_p, REC_DEFAULT_PUB_DER,
                         rt->ui.hdc_verify_enabled, "/dev/block/by-name",
-                        "/tmp/rec_zip_stage", ist, sizeof(ist));
+                        zip_d, ist, sizeof(ist));
                     rec_hdc_sideload_append_log(&rt->hdc_sl, ist);
                     rec_screen_guard_set_task_inhibit(&rt->ui.screen_guard, 0, monotonic_ms());
                     if (irc == 0) {
@@ -1834,14 +1910,27 @@ int main(int argc, char **argv) {
             }
         }
 
-        rec_ui_tick(&rt->ui, dt);
+        int usb_stream_active = fb_dl_active ||
+                                (rt->usb.mode == XRING_USB_MODE_HDC_SIDELOAD &&
+                                 rt->hdc_sl.state == REC_HDC_STREAMING);
+
+        uint64_t ui_now = monotonic_ms();
+        if (!usb_stream_active || had_hw || gev != REC_GUARD_EV_NONE ||
+            (ui_now - last_ui_render_ms >= 100ULL)) {
+            uint32_t ui_dt = (ui_now > last_ui_render_ms) ? (uint32_t)(ui_now - last_ui_render_ms) : dt;
+            if (ui_dt == 0U) ui_dt = 1U;
+            rec_ui_tick(&rt->ui, ui_dt);
+            last_ui_render_ms = ui_now;
+        }
 
         rec_ui_action_t act = rec_ui_pop_action(&rt->ui);
         if (act != REC_ACT_NONE) {
             handle_ui_action(rt, act);
         }
 
-        struct timespec sleep_ts = { 0, 8 * 1000 * 1000L }; /* 120fps ~8ms cadence */
-        nanosleep(&sleep_ts, NULL);
+        if (!usb_stream_active) {
+            struct timespec sleep_ts = { 0, 8 * 1000 * 1000L }; /* 120fps ~8ms cadence */
+            nanosleep(&sleep_ts, NULL);
+        }
     }
 }
