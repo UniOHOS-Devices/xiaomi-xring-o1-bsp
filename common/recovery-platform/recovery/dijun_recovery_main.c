@@ -1,0 +1,1847 @@
+/* SPDX-License-Identifier: Apache-2.0
+ * dijun_recovery_main.c - PID 1 `/init` & Offline CLI Entrypoint for
+ * UniOHOS Recovery (`1.0.0-uniohos`, Xiaomi 15S Pro / XRING O1).
+ *
+ * Unifies all Hardware & UX Closures:
+ *   1. `120fps` (`8.33ms` step) `uniohos_scene` SDF optical pull-focus, `sminCubic`
+ *      capillary coalescence & spatial defocus micro-lift entrance animation;
+ *   2. Running Slot vs Next Boot Slot distinction + Dual-Slot bootability preflight +
+ *      `ab_slot_bootable_ctrl` (`/dev/slot_bootable` + `bootlu_sel` + `BCAB`/`DJBC`, zero GPT write);
+ *   3. `t=0s` `ttyGS0` Rescue Shell + 3-state `ffs.hdc` (`HDC Sideload`) + `512 MiB` `Fastbootd`;
+ *   4. 17-Partition Natural Mount Manager (`MS_REMOUNT` RW/RO pill), File Manager, Terminal,
+ *      ALS Auto-Brightness, `10%`-step `CS40L26A` Haptics, DT2W, 3-Tab Logs & 6-Digit Password!
+ */
+#define _GNU_SOURCE
+#include "rec_boot_ctrl.h"
+#include "rec_crypto.h"
+#include "rec_fastbootd.h"
+#include "rec_file_mgr.h"
+#include "rec_hdc_sideload.h"
+#include "rec_intro_anim.h"
+#include "rec_liblp.h"
+#include "rec_ota_engine.h"
+#include "rec_pin_auth.h"
+#include "rec_screen_guard.h"
+#include "rec_storage_box.h"
+#include "rec_ui.h"
+#include "xring_drm_fb.h"
+#include "xring_input_haptics.h"
+#include "xring_platform.h"
+#include "xring_usb_rescue.h"
+
+#include <errno.h>
+#include <fcntl.h>
+#include <stdarg.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <sys/mount.h>
+#include <sys/stat.h>
+#include <time.h>
+#include <unistd.h>
+
+#define REC_VERSION_STR          "1.0.0-uniohos"
+#define REC_DEFAULT_TTF_PATH     "/res/HarmonyOS_Sans_SC_Sub.ttf"
+#define REC_DEFAULT_PUB_DER      "/res/sovereign_ota_pub.der"
+#define REC_LOG_FILE_PATH        "/tmp/recovery.log"
+#define REC_HDC_STAGE_PKG        "/tmp/hdc_sideload_pkg.bin"
+#define REC_DATA_MNT_DIR         "/data"
+#define REC_OTG_MNT_DIR          "/mnt/otg"
+#define REC_DIJUN_VENDOR_DIR     "/data/vendor/dijun"
+#define REC_PIN_HASH_FILE        "/data/vendor/dijun/recovery_pin.hash"
+#define REC_ARB_SEQ_FILE         "/data/vendor/dijun/ota_arb_seq"
+#define REC_RUNTIME_CFG_CACHE    "/tmp/dijun_boot_cfg"
+#define REC_RUNTIME_PIN_CACHE    "/tmp/dijun_boot_cfg/recovery_pin.hash"
+#define REC_BK_PARENT_INTERNAL   "/data/media/0/UniOHOS/Backups"
+#define REC_BK_PARENT_OTG        "/mnt/otg/UniOHOS/Backups"
+#define REC_LOG_EXPORT_INTERNAL  "/data/media/0/UniOHOS/Logs"
+#define REC_LOG_EXPORT_OTG       "/mnt/otg/UniOHOS/Logs"
+#define REC_BUNDLE_INTERNAL      "/data/media/0/UniOHOS/RescueBundle"
+#define REC_BUNDLE_OTG           "/mnt/otg/UniOHOS/RescueBundle"
+
+typedef struct {
+    xring_drm_ctx_t drm;
+    xring_input_ctx_t input;
+    xring_usb_ctrl_t usb;
+    rec_fastbootd_ctx_t fastbootd;
+    int fastbootd_inited;
+    rec_hdc_sideload_t hdc_sl;
+    rec_pin_state_t pin;
+    rec_wifi_ctx_t wifi;
+    rec_ui_ctx_t ui;
+    int wdt_fd;
+    int data_mounted;
+    int otg_mounted;
+    char running_slot[8];
+    char next_boot_slot[8];
+} rec_runtime_t;
+
+static uint64_t monotonic_ms(void) {
+    struct timespec ts = {0, 0};
+    (void)clock_gettime(CLOCK_MONOTONIC, &ts);
+    return (uint64_t)ts.tv_sec * 1000ULL + (uint64_t)(ts.tv_nsec / 1000000L);
+}
+
+static uint64_t monotonic_ns(void) {
+    struct timespec ts = {0, 0};
+    (void)clock_gettime(CLOCK_MONOTONIC, &ts);
+    return (uint64_t)ts.tv_sec * 1000000000ULL + (uint64_t)ts.tv_nsec;
+}
+
+static void rec_logf(const char *fmt, ...) {
+    char msg[512];
+    va_list ap;
+    va_start(ap, fmt);
+    vsnprintf(msg, sizeof(msg), fmt, ap);
+    va_end(ap);
+
+    uint64_t ms = monotonic_ms();
+    char line[600];
+    int n = snprintf(line, sizeof(line), "[%llu.%03llus] %s\n",
+                     (unsigned long long)(ms / 1000ULL),
+                     (unsigned long long)(ms % 1000ULL), msg);
+    if (n <= 0) return;
+
+    int lfd = open(REC_LOG_FILE_PATH, O_WRONLY | O_CREAT | O_APPEND | O_CLOEXEC, 0644);
+    if (lfd >= 0) {
+        ssize_t wr = write(lfd, line, (size_t)n);
+        (void)wr;
+        close(lfd);
+    }
+
+    int kfd = open("/dev/kmsg", O_WRONLY | O_CLOEXEC);
+    if (kfd >= 0) {
+        char kline[640];
+        int kn = snprintf(kline, sizeof(kline), "<6>uniohos-recovery: %s", line);
+        if (kn > 0) {
+            ssize_t wr = write(kfd, kline, (size_t)kn);
+            (void)wr;
+        }
+        close(kfd);
+    }
+}
+
+static int mkdir_p_path(const char *path, mode_t mode) {
+    if (!path || !path[0]) return -1;
+    char tmp[512];
+    size_t len = strlen(path);
+    if (len >= sizeof(tmp)) return -1;
+    memcpy(tmp, path, len + 1U);
+    for (size_t i = 1; i < len; ++i) {
+        if (tmp[i] == '/') {
+            tmp[i] = '\0';
+            (void)mkdir(tmp, mode);
+            tmp[i] = '/';
+        }
+    }
+    return (mkdir(tmp, mode) == 0 || errno == EEXIST) ? 0 : -1;
+}
+
+static void ui_present_bridge(int32_t x1, int32_t y1, int32_t x2, int32_t y2,
+                              const uint8_t *px_map, int is_last_part, void *user_ctx) {
+    rec_runtime_t *rt = (rec_runtime_t *)user_ctx;
+    if (!rt) return;
+    xring_drm_present_rect(&rt->drm, x1, y1, x2, y2, px_map, is_last_part);
+}
+
+static void ui_haptic_bridge(rec_ui_haptic_kind_t kind, void *user_ctx) {
+    rec_runtime_t *rt = (rec_runtime_t *)user_ctx;
+    if (!rt) return;
+    xring_haptic_preset_t preset = XRING_HAP_TAP_CRISP;
+    if (kind == REC_HAPTIC_TOGGLE) preset = XRING_HAP_SWITCH_TOGGLE;
+    else if (kind == REC_HAPTIC_UNLOCK) preset = XRING_HAP_UNLOCK_SUCCESS;
+    xring_haptics_play_preset(&rt->input, preset);
+}
+
+static void task_progress_bridge(uint32_t pct, const char *line, void *user_ctx) {
+    rec_runtime_t *rt = (rec_runtime_t *)user_ctx;
+    if (!rt) return;
+    xring_pet_watchdog(&rt->wdt_fd, "/dev");
+    rec_ui_update_task_progress(&rt->ui, /*running=*/1, /*failed=*/0, pct, line, line);
+    rec_ui_tick(&rt->ui, 8U);
+}
+
+static void mount_early_filesystems(void) {
+    umask(0022);
+    static const char *const kMountDirs[] = {
+        "/proc", "/sys", "/dev", "/tmp", "/run", "/config",
+        "/data", "/metadata", "/mnt", "/mnt/otg", "/mnt/system",
+        "/mnt/vendor", "/mnt/sys_prod", "/mnt/persist"
+    };
+    for (size_t i = 0; i < sizeof(kMountDirs) / sizeof(kMountDirs[0]); ++i) {
+        (void)mkdir(kMountDirs[i], 0755);
+        (void)chmod(kMountDirs[i], 0755);
+    }
+
+    (void)mount("proc",   "/proc", "proc",  MS_NOSUID | MS_NODEV | MS_NOEXEC, NULL);
+    (void)mount("sysfs",  "/sys",  "sysfs", MS_NOSUID | MS_NODEV | MS_NOEXEC, NULL);
+    (void)mount("tmpfs",  "/dev",  "tmpfs", MS_NOSUID, "size=32M,mode=0755");
+    (void)mount("tmpfs",  "/tmp",  "tmpfs", MS_NOSUID | MS_NODEV, "size=96M,mode=0755");
+    (void)mkdir("/dev/pts", 0755);
+    (void)chmod("/dev/pts", 0755);
+    (void)mount("devpts", "/dev/pts", "devpts", MS_NOSUID | MS_NOEXEC, "mode=0620,ptmxmode=0666");
+    (void)mkdir("/sys/fs/pstore", 0755);
+    (void)mount("pstore", "/sys/fs/pstore", "pstore", MS_NOSUID | MS_NODEV | MS_NOEXEC, NULL);
+    (void)mount("configfs", "/config", "configfs", MS_NOSUID | MS_NODEV | MS_NOEXEC, NULL);
+}
+
+static void refresh_mount_table_to_ui(rec_runtime_t *rt) {
+    rec_mount_table_t tbl;
+    if (rec_storage_parse_proc_mounts("/proc/mounts", &tbl) == 0) {
+        rt->data_mounted = tbl.mounted[REC_MNT_ID_DATA];
+        rt->otg_mounted  = tbl.mounted[REC_MNT_ID_USB_OTG];
+        rec_ui_set_mounts(&rt->ui, &tbl);
+    }
+}
+
+static int try_mount_userdata_rw(rec_runtime_t *rt) {
+    if (rt->data_mounted) return 0;
+    if (access("/dev/block/by-name/userdata", R_OK) != 0) return -1;
+    (void)mkdir(REC_DATA_MNT_DIR, 0755);
+    if (mount("/dev/block/by-name/userdata", REC_DATA_MNT_DIR, "f2fs",
+              MS_NOATIME, "background_gc=on,atgc") == 0 ||
+        mount("/dev/block/by-name/userdata", REC_DATA_MNT_DIR, "f2fs",
+              MS_NOATIME, "") == 0) {
+        rt->data_mounted = 1;
+        refresh_mount_table_to_ui(rt);
+        rec_logf("mounted /dev/block/by-name/userdata -> /data (f2fs rw)");
+        return 0;
+    }
+    return -1;
+}
+
+static void unmount_userdata_safe(rec_runtime_t *rt) {
+    sync();
+    if (umount2(REC_DATA_MNT_DIR, 0) != 0) {
+        (void)umount2(REC_DATA_MNT_DIR, MNT_DETACH);
+    }
+    if (rt) {
+        rt->data_mounted = 0;
+        refresh_mount_table_to_ui(rt);
+    }
+}
+
+static void sync_runtime_cfg_cache_from_mounted_data(void) {
+    (void)mkdir_p_path(REC_RUNTIME_CFG_CACHE, 0755);
+    static const struct {
+        const char *name;
+        mode_t mode;
+    } kItems[] = {
+        { "recovery_pin.hash",     0600U },
+        { "sensor_als_prox.state", 0644U },
+        { "selinux_phase.conf",    0644U },
+        { "disable_enforcing",     0644U }
+    };
+    for (size_t i = 0; i < sizeof(kItems) / sizeof(kItems[0]); ++i) {
+        char src[256], dst[256];
+        snprintf(src, sizeof(src), "%s/%s", REC_DIJUN_VENDOR_DIR, kItems[i].name);
+        snprintf(dst, sizeof(dst), "%s/%s", REC_RUNTIME_CFG_CACHE, kItems[i].name);
+        int sfd = open(src, O_RDONLY | O_CLOEXEC);
+        if (sfd < 0) {
+            (void)unlink(dst);
+            continue;
+        }
+        char buf[2048];
+        ssize_t r = read(sfd, buf, sizeof(buf));
+        close(sfd);
+        if (r >= 0) {
+            int dfd = open(dst, O_WRONLY | O_CREAT | O_TRUNC | O_CLOEXEC, kItems[i].mode);
+            if (dfd >= 0) {
+                (void)chmod(dst, kItems[i].mode);
+                if (r > 0) {
+                    ssize_t wr = write(dfd, buf, (size_t)r);
+                    (void)wr;
+                }
+                close(dfd);
+            }
+        }
+    }
+}
+
+/* Transient MS_RDONLY boot config probe: mounts /data strictly RO, caches 6-digit PIN
+ * hash & ALS/SELinux configs into tmpfs, then immediately unmounts /data (umount2 0)! */
+static void probe_userdata_boot_configs_ro(rec_runtime_t *rt) {
+    int probed_ok = 0;
+    (void)xring_probe_userdata_configs_ro("/dev/block/by-name/userdata",
+                                          REC_DATA_MNT_DIR,
+                                          REC_RUNTIME_CFG_CACHE,
+                                          NULL, NULL, NULL,
+                                          &probed_ok);
+    rt->data_mounted = 0;
+    (void)rec_pin_load_state(REC_RUNTIME_PIN_CACHE, &rt->pin);
+    refresh_mount_table_to_ui(rt);
+    rec_logf("transient RO userdata config probe done (probed=%d, data_mounted=0, pin_cfg=%d)",
+             probed_ok, rt->pin.configured);
+}
+
+static void unmount_logical_partitions_only(rec_runtime_t *rt) {
+    for (int id = 0; id < (int)REC_MNT_ENTRY_COUNT; ++id) {
+        const rec_mnt_spec_t *sp = rec_storage_get_mount_spec((rec_mnt_id_t)id);
+        if (sp && sp->is_logical) {
+            if (umount2(sp->mount_point, 0) != 0) {
+                (void)umount2(sp->mount_point, MNT_DETACH);
+            }
+        }
+    }
+    if (rt) refresh_mount_table_to_ui(rt);
+}
+
+static void unmount_all_recovery_mounts(rec_runtime_t *rt) {
+    sync();
+    unmount_userdata_safe(rt);
+    if (rt && rt->otg_mounted) {
+        (void)xring_otg_unmount_and_restore_peripheral(REC_OTG_MNT_DIR);
+        rt->otg_mounted = 0;
+    }
+    for (int id = (int)REC_MNT_ENTRY_COUNT - 1; id >= 0; --id) {
+        const rec_mnt_spec_t *sp = rec_storage_get_mount_spec((rec_mnt_id_t)id);
+        if (sp && sp->mount_point[0]) {
+            if (umount2(sp->mount_point, 0) != 0) {
+                (void)umount2(sp->mount_point, MNT_DETACH);
+            }
+        }
+    }
+    sync();
+}
+
+static void ensure_logical_mapper_ready(const rec_runtime_t *rt) {
+    rec_lp_metadata_t lp;
+    char lperr[80];
+    uint32_t lp_slot = (rt->running_slot[0] == 'A' || rt->running_slot[0] == 'a') ? 0U : 1U;
+    if (rec_lp_parse_super("/dev/block/by-name/super", lp_slot, &lp, lperr, sizeof(lperr)) == 0) {
+        uint32_t mapped = 0U;
+        (void)rec_lp_sync_dm_linear(&lp, "/dev/block/by-name/super",
+                                    "/dev/mapper/control", "/dev",
+                                    "/dev/block/mapper", NULL, NULL, &mapped);
+    }
+}
+
+static int is_usb_pc_connected(const rec_runtime_t *rt) {
+    char p[256], buf[64] = {0};
+    const char *sr = (rt && rt->usb.sys_root[0]) ? rt->usb.sys_root : "/sys";
+    snprintf(p, sizeof(p), "%s/class/udc/%s/state", sr, XRING_UDC_NAME);
+    int fd = open(p, O_RDONLY | O_CLOEXEC);
+    if (fd < 0) return 0;
+    ssize_t r = read(fd, buf, sizeof(buf) - 1U);
+    close(fd);
+    if (r <= 0) return 0;
+    return (strncmp(buf, "configured", 10U) == 0 ||
+            strncmp(buf, "addressed", 9U) == 0 ||
+            strncmp(buf, "default", 7U) == 0) ? 1 : 0;
+}
+
+static int set_partition_mounted(rec_runtime_t *rt, rec_mnt_id_t mid, int enable, int want_rw) {
+    const rec_mnt_spec_t *sp = rec_storage_get_mount_spec(mid);
+    if (!sp) return -1;
+
+    if (!enable) {
+        if (mid == REC_MNT_ID_USB_OTG) {
+            if (rt->otg_mounted) {
+                (void)xring_otg_unmount_and_restore_peripheral(REC_OTG_MNT_DIR);
+                rt->otg_mounted = 0;
+            }
+        } else {
+            sync();
+            (void)umount2(sp->mount_point, 0);
+            (void)umount2(sp->mount_point, MNT_DETACH);
+            if (mid == REC_MNT_ID_DATA) rt->data_mounted = 0;
+        }
+        refresh_mount_table_to_ui(rt);
+        return 0;
+    }
+
+    (void)mkdir_p_path(sp->mount_point, 0755);
+    if (mid == REC_MNT_ID_USB_OTG) {
+        char mdev[128] = {0};
+        int rc = xring_otg_enable_and_mount(NULL, "/sys/class/block", "/dev",
+                                            REC_OTG_MNT_DIR, mdev, sizeof(mdev));
+        if (rc == 0) rt->otg_mounted = 1;
+        refresh_mount_table_to_ui(rt);
+        return rc;
+    }
+
+    if (mid == REC_MNT_ID_DATA && want_rw) {
+        return try_mount_userdata_rw(rt);
+    }
+
+    if (sp->is_logical) {
+        ensure_logical_mapper_ready(rt);
+    }
+
+    char dev_path[256];
+    char part_actual[64];
+    snprintf(part_actual, sizeof(part_actual), "%s", sp->part_dev);
+    size_t plen = strlen(part_actual);
+    if (plen > 2U && strcmp(part_actual + plen - 2U, "_b") == 0 &&
+        (rt->running_slot[0] == 'A' || rt->running_slot[0] == 'a')) {
+        part_actual[plen - 1U] = 'a';
+    }
+    snprintf(dev_path, sizeof(dev_path), "%s/%s",
+             sp->is_logical ? "/dev/block/mapper" : "/dev/block/by-name", part_actual);
+
+    unsigned long mflags = MS_NOATIME;
+    if (sp->ro_only_erofs || !want_rw) {
+        mflags |= MS_RDONLY;
+    }
+    int rc = mount(dev_path, sp->mount_point, sp->default_fs, mflags, "");
+    if (rc != 0 && !sp->ro_only_erofs) {
+        const char *alt_fs = (strcmp(sp->default_fs, "f2fs") == 0) ? "ext4" : "f2fs";
+        if (mount(dev_path, sp->mount_point, alt_fs, mflags, "") == 0) {
+            rc = 0;
+        }
+    }
+    rec_logf("mount_part id=%d dev=%s mnt=%s fs=%s rw=%d rc=%d errno=%d",
+             (int)mid, dev_path, sp->mount_point, sp->default_fs, want_rw, rc, rc == 0 ? 0 : errno);
+    if (rc == 0 && mid == REC_MNT_ID_DATA) {
+        rt->data_mounted = 1;
+    }
+    refresh_mount_table_to_ui(rt);
+    return rc;
+}
+
+static int remount_partition_rw_toggle(rec_runtime_t *rt, rec_mnt_id_t mid, int want_rw) {
+    const rec_mnt_spec_t *sp = rec_storage_get_mount_spec(mid);
+    if (!sp || sp->ro_only_erofs) return -1;
+    unsigned long flags = MS_REMOUNT | MS_NOATIME | (want_rw ? 0UL : MS_RDONLY);
+    int rc = mount(NULL, sp->mount_point, NULL, flags, NULL);
+    refresh_mount_table_to_ui(rt);
+    return rc;
+}
+
+static void sync_telemetry_to_ui(rec_runtime_t *rt) {
+    xring_telemetry_raw_t raw;
+    (void)xring_poll_telemetry_readonly("/sys", "/proc/cmdline", "/proc/bootconfig", &raw);
+
+    if (!rt->running_slot[0]) {
+        snprintf(rt->running_slot, sizeof(rt->running_slot), "%s",
+                 raw.active_slot[0] ? raw.active_slot : "B");
+    }
+    if (!rt->next_boot_slot[0]) {
+        char bcab_s[4] = {0};
+        if (rec_bcab_read_active_slot("/dev/block/by-name/misc", bcab_s) == 0) {
+            snprintf(rt->next_boot_slot, sizeof(rt->next_boot_slot), "%s",
+                     (bcab_s[1] == 'a' || bcab_s[1] == 'A') ? "A" : "B");
+        } else {
+            snprintf(rt->next_boot_slot, sizeof(rt->next_boot_slot), "%s", rt->running_slot);
+        }
+    }
+
+    if (!rt->ui.pin_gate_locked && access(XRING_PIN_UNLOCK_STAMP, F_OK) == 0) {
+        rt->pin.unlocked = 1;
+    }
+
+    rec_ui_telemetry_t tel;
+    memset(&tel, 0, sizeof(tel));
+    tel.battery_valid    = raw.battery_valid;
+    tel.battery_pct      = raw.battery_pct;
+    tel.voltage_mv       = raw.voltage_mv;
+    tel.power_mw         = raw.power_mw;
+    tel.batt_temp_deci_c = raw.batt_temp_deci_c;
+    tel.soc_temp_deci_c  = raw.soc_temp_deci_c;
+    snprintf(tel.running_slot, sizeof(tel.running_slot), "%s", rt->running_slot);
+    snprintf(tel.next_boot_slot, sizeof(tel.next_boot_slot), "%s", rt->next_boot_slot);
+    snprintf(tel.active_slot, sizeof(tel.active_slot), "%s", rt->running_slot);
+    tel.display_hz       = rt->drm.chosen_vrefresh > 0U ? rt->drm.chosen_vrefresh : 120U;
+    tel.usb_mode         = (int)rt->usb.mode;
+    tel.pin_configured   = rt->pin.configured;
+    tel.pin_unlocked     = rt->pin.unlocked;
+    tel.usb_shell_ready  = (rt->usb.mode == XRING_USB_MODE_RESCUE_ACM) &&
+                           rec_pin_is_action_permitted(&rt->pin, REC_AUTH_DEBUG_SENSITIVE);
+    tel.otg_mounted      = rt->otg_mounted;
+    tel.selinux_mode     = rec_storage_get_selinux_mode(
+                               rt->data_mounted ? REC_DIJUN_VENDOR_DIR : REC_RUNTIME_CFG_CACHE);
+
+    if (rt->fastbootd_inited) {
+        rt->fastbootd.battery_valid = raw.battery_valid;
+        rt->fastbootd.battery_pct = raw.battery_pct;
+    }
+
+    rec_ui_update_telemetry(&rt->ui, &tel);
+}
+
+/* `120fps` (`8.33ms` step, `1.8s` total) Homologous `uniohos_scene` OLED Entrance Animation */
+static void run_intro_animation_120fps(rec_runtime_t *rt) {
+    if (!rt || !rt->drm.shadow_fb) return;
+
+    /* Render clean Home UI into `shadow_fb` first as dissolution target */
+    rec_ui_tick(&rt->ui, 16U);
+
+    size_t fb_bytes = XRING_FB_SIZE_BYTES;
+    uint32_t *home_ref = (uint32_t *)malloc(fb_bytes);
+    if (!home_ref) {
+        return;
+    }
+    memcpy(home_ref, rt->drm.shadow_fb, fb_bytes);
+
+    rec_intro_pool_t *pool = rec_intro_pool_create(0U);
+    xring_drm_clear_all_buffers(&rt->drm);
+
+    int32_t shadow_y0 = 0, shadow_y1 = -1;
+    int32_t buf_y0[2] = { 0, 0 };
+    int32_t buf_y1[2] = { -1, -1 };
+
+    uint64_t t0_ns = monotonic_ns();
+    uint64_t last_wdt_ms = monotonic_ms();
+    uint32_t frames = 0U;
+    uint64_t render_sum_ns = 0ULL;
+    uint64_t render_max_ns = 0ULL;
+    uint64_t present_sum_ns = 0ULL;
+
+    for (;;) {
+        uint64_t now_ns = monotonic_ns();
+        uint32_t elapsed_ms = (uint32_t)((now_ns - t0_ns) / 1000000ULL);
+        if (elapsed_ms >= REC_INTRO_DURATION_MS) break;
+
+        uint64_t now_ms = monotonic_ms();
+        if (now_ms - last_wdt_ms >= 400ULL) {
+            xring_pet_watchdog(&rt->wdt_fd, "/dev");
+            last_wdt_ms = now_ms;
+        }
+
+        int back = 1 - rt->drm.front_idx;
+        int32_t cur_y0 = 0, cur_y1 = -1;
+
+        uint64_t r0_ns = monotonic_ns();
+        rec_intro_render_frame_mt(pool, rt->drm.shadow_fb, home_ref, elapsed_ms,
+                                  shadow_y0, shadow_y1, &cur_y0, &cur_y1);
+        uint64_t r1_ns = monotonic_ns();
+
+        /* Union previously lit band on `back` dumb buffer with current band so zero stale pixels remain */
+        int32_t blit_y0 = (int32_t)XRING_FB_HEIGHT;
+        int32_t blit_y1 = -1;
+        if (buf_y0[back] <= buf_y1[back]) {
+            blit_y0 = buf_y0[back];
+            blit_y1 = buf_y1[back];
+        }
+        if (cur_y0 <= cur_y1) {
+            if (cur_y0 < blit_y0) blit_y0 = cur_y0;
+            if (cur_y1 > blit_y1) blit_y1 = cur_y1;
+        }
+        if (blit_y0 > blit_y1) {
+            blit_y0 = 0;
+            blit_y1 = -1;
+        }
+
+        shadow_y0 = cur_y0;
+        shadow_y1 = cur_y1;
+        buf_y0[back] = cur_y0;
+        buf_y1[back] = cur_y1;
+
+        uint64_t p0_ns = monotonic_ns();
+        xring_drm_present_shadow_band(&rt->drm, blit_y0, blit_y1);
+        uint64_t p1_ns = monotonic_ns();
+
+        uint64_t r_ns = r1_ns - r0_ns;
+        uint64_t p_ns = p1_ns - p0_ns;
+        render_sum_ns += r_ns;
+        if (r_ns > render_max_ns) render_max_ns = r_ns;
+        present_sum_ns += p_ns;
+        frames++;
+
+        /* When synchronous KMS atomic commit already paced to hardware 120Hz VSYNC
+         * (p_ns >= 4ms), do NOT nanosleep to avoid timer-slack VSYNC misses. */
+        uint64_t frame_spent_ns = p1_ns - now_ns;
+        if (p_ns < 4000000ULL && frame_spent_ns < (uint64_t)REC_INTRO_FRAME_NS) {
+            struct timespec ts = { 0, (long)((uint64_t)REC_INTRO_FRAME_NS - frame_spent_ns) };
+            nanosleep(&ts, NULL);
+        }
+    }
+
+    /* Final settled Home frame + gentle ready micro-haptic */
+    memcpy(rt->drm.shadow_fb, home_ref, fb_bytes);
+    xring_drm_present_shadow_band(&rt->drm, 0, (int32_t)XRING_FB_HEIGHT - 1);
+    rec_intro_pool_destroy(pool);
+    free(home_ref);
+
+    uint64_t total_ms = (monotonic_ns() - t0_ns) / 1000000ULL;
+    double avg_fps = (total_ms > 0ULL) ? ((double)frames * 1000.0 / (double)total_ms) : 0.0;
+    double r_avg_ms = (frames > 0U) ? ((double)render_sum_ns / ((double)frames * 1e6)) : 0.0;
+    double r_max_ms = (double)render_max_ns / 1e6;
+    double p_avg_ms = (frames > 0U) ? ((double)present_sum_ns / ((double)frames * 1e6)) : 0.0;
+    rec_logf("intro_anim metrics frames=%u dur_ms=%llu avg_fps=%.1f render_avg=%.2fms render_max=%.2fms present_avg=%.2fms",
+             frames, (unsigned long long)total_ms, avg_fps, r_avg_ms, r_max_ms, p_avg_ms);
+
+    xring_haptics_play_preset(&rt->input, XRING_HAP_TAP_CRISP);
+}
+
+static int activate_fastbootd_mode(rec_runtime_t *rt) {
+    unmount_logical_partitions_only(rt);
+    uint32_t lp_slot = (rt->running_slot[0] == 'A' || rt->running_slot[0] == 'a') ? 0U : 1U;
+    if (!rt->fastbootd_inited) {
+        if (rec_fastbootd_init(&rt->fastbootd, 0U,
+                               "/dev/block/by-name",
+                               "/dev/block/mapper",
+                               "/dev/block/by-name/super") != 0) {
+            rec_ui_set_status(&rt->ui, "Fastbootd 内存池分配失败");
+            return -1;
+        }
+        rt->fastbootd_inited = 1;
+    } else {
+        (void)rec_fastbootd_attach_super(&rt->fastbootd, "/dev/block/by-name/super", lp_slot);
+    }
+
+    uint32_t mapped = 0;
+    if (rt->fastbootd.has_lp_meta) {
+        (void)rec_lp_sync_dm_linear(&rt->fastbootd.lp_meta,
+                                    "/dev/block/by-name/super",
+                                    "/dev/mapper/control",
+                                    "/dev",
+                                    "/dev/block/mapper",
+                                    NULL, NULL, &mapped);
+    }
+
+    (void)xring_usb_enter_fastboot_ffs(&rt->usb);
+    uint64_t mib = (uint64_t)(rt->fastbootd.dl_cap / (1024ULL * 1024ULL));
+    rec_ui_update_fastbootd_info(&rt->ui, mib, rt->fastbootd.flash_ok_count,
+                                 rt->usb.last_fb_summary);
+    rec_ui_show_view(&rt->ui, REC_VIEW_FASTBOOTD);
+    sync_telemetry_to_ui(rt);
+    return 0;
+}
+
+static void execute_confirmed_task(rec_runtime_t *rt) {
+    uint64_t now = monotonic_ms();
+    rec_screen_guard_set_task_inhibit(&rt->ui.screen_guard, 1, now);
+    rt->ui.task_log_text[0] = '\0';
+    rec_ui_update_task_progress(&rt->ui, 1, 0, 5U, "正在准备执行任务...",
+                                "[task] idle screen blanking inhibited during critical I/O");
+    rec_ui_show_view(&rt->ui, REC_VIEW_TASK_PROGRESS);
+    rec_ui_tick(&rt->ui, 8U);
+
+    char err[224] = {0};
+    int rc = -1;
+
+    switch (rt->ui.pending_task_kind) {
+        case REC_TASK_FLASH_IMG: {
+            if (strncmp(rt->ui.selected_flash_file, "/data/", 6) == 0) {
+                (void)try_mount_userdata_rw(rt);
+            }
+            int is_super = !rec_storage_flash_target_is_slotted(rt->ui.selected_flash_target_idx);
+            if (is_super) {
+                unmount_logical_partitions_only(rt);
+                (void)rec_lp_teardown_dm_devices(NULL, "/dev/mapper/control",
+                                                 "/dev/block/mapper", NULL, NULL, NULL);
+            } else {
+                ensure_logical_mapper_ready(rt);
+            }
+            char sha[65] = {0};
+            uint64_t wr = 0ULL;
+            rc = rec_storage_flash_image_slot_ex(
+                rt->ui.selected_flash_file,
+                rt->ui.selected_flash_target_idx,
+                rt->ui.flash_slot_mode,
+                rt->ui.flash_verify_enabled,
+                "/dev/block/by-name", "/dev/block/mapper", "/dev/block/by-name/super",
+                task_progress_bridge, rt, sha, &wr, err, sizeof(err));
+            if (rc == 0) {
+                if (is_super) {
+                    ensure_logical_mapper_ready(rt);
+                }
+                char ok[192];
+                snprintf(ok, sizeof(ok), "已完成镜像刷入 (%llu MiB, sha256=%.16s...)",
+                         (unsigned long long)(wr / (1024ULL * 1024ULL)), sha);
+                rec_ui_update_task_progress(&rt->ui, 0, 0, 100U, ok, ok);
+            }
+            break;
+        }
+
+        case REC_TASK_FLASH_ZIP: {
+            ensure_logical_mapper_ready(rt);
+            (void)try_mount_userdata_rw(rt);
+            task_progress_bridge(30U, "正在解析与执行安装包...", rt);
+            rc = rec_storage_install_zip_package(
+                rt->ui.selected_flash_file, REC_DEFAULT_PUB_DER,
+                rt->ui.flash_verify_enabled, "/dev/block/by-name",
+                "/tmp/rec_zip_stage", err, sizeof(err));
+            if (rc == 0) {
+                (void)rec_bcb_clear("/dev/block/by-name/misc");
+                rec_ui_update_task_progress(&rt->ui, 0, 0, 100U, err, err);
+            }
+            break;
+        }
+
+        case REC_TASK_BACKUP: {
+            if (rt->ui.backup_use_otg) {
+                (void)set_partition_mounted(rt, REC_MNT_ID_USB_OTG, 1, 1);
+            } else {
+                (void)try_mount_userdata_rw(rt);
+            }
+            char dst_dir[320];
+            snprintf(dst_dir, sizeof(dst_dir), "%s/bk_%llu",
+                     rt->ui.backup_use_otg ? REC_BK_PARENT_OTG : REC_BK_PARENT_INTERNAL,
+                     (unsigned long long)(monotonic_ms() / 1000ULL));
+            uint32_t cnt = 0U;
+            uint32_t eff_mask = rt->ui.backup_part_mask;
+            if (!rt->ui.backup_use_otg) {
+                eff_mask &= ~(1U << 10); /* Never back up userdata onto /data itself */
+            }
+            rc = rec_storage_backup_selected_prog(
+                "/dev/block/by-name", dst_dir,
+                eff_mask, rt->ui.backup_verify_enabled,
+                task_progress_bridge, rt, &cnt, err, sizeof(err));
+            if (rc == 0) {
+                char ok[224];
+                snprintf(ok, sizeof(ok), "已备份 %u 个分区 -> %s", cnt, dst_dir);
+                rec_logf("backup_done count=%u dir=%s", cnt, dst_dir);
+                rec_ui_update_task_progress(&rt->ui, 0, 0, 100U, ok, ok);
+            }
+            break;
+        }
+
+        case REC_TASK_RESTORE: {
+            if (rt->ui.selected_backup_set_idx < rt->ui.backup_set_count) {
+                const char *sdir = rt->ui.backup_sets[rt->ui.selected_backup_set_idx].dir_path;
+                if (strncmp(sdir, "/data/", 6) == 0) {
+                    (void)try_mount_userdata_rw(rt);
+                }
+                uint32_t cnt = 0U;
+                rc = rec_storage_restore_selected_ex(
+                    sdir, "/dev/block/by-name",
+                    rt->ui.restore_part_mask, rt->ui.restore_verify_enabled,
+                    task_progress_bridge, rt, &cnt, err, sizeof(err));
+                if (rc == 0) {
+                    char ok[224];
+                    snprintf(ok, sizeof(ok), "已成功还原 %u 个分区 (%s)", cnt, sdir);
+                    rec_ui_update_task_progress(&rt->ui, 0, 0, 100U, ok, ok);
+                }
+            }
+            break;
+        }
+
+        default:
+            break;
+    }
+
+    if (rc != 0) {
+        rec_ui_update_task_progress(&rt->ui, 0, 1, rt->ui.task_pct,
+                                    err[0] ? err : "任务执行失败", err);
+    }
+    rec_screen_guard_set_task_inhibit(&rt->ui.screen_guard, 0, monotonic_ms());
+}
+
+static void handle_ui_action(rec_runtime_t *rt, rec_ui_action_t act) {
+    char status[240] = {0};
+    switch (act) {
+        case REC_ACT_REBOOT_SYSTEM:
+            rec_logf("action: reboot system (clearing BCB, BRI=0, sync)");
+            rec_wifi_destroy(&rt->wifi);
+            unmount_all_recovery_mounts(rt);
+            (void)rec_bcb_clear("/dev/block/by-name/misc");
+            xring_usb_ctrl_shutdown(&rt->usb);
+            (void)xring_drm_force_bri0(&rt->drm);
+            xring_reboot_system();
+            break;
+
+        case REC_ACT_REBOOT_BOOTLOADER:
+            rec_logf("action: reboot bootloader (clearing BCB, zero GPT write)");
+            rec_wifi_destroy(&rt->wifi);
+            unmount_all_recovery_mounts(rt);
+            (void)rec_bcb_clear("/dev/block/by-name/misc");
+            xring_usb_ctrl_shutdown(&rt->usb);
+            (void)xring_drm_force_bri0(&rt->drm);
+            xring_reboot_bootloader();
+            break;
+
+        case REC_ACT_REBOOT_RECOVERY:
+            rec_logf("action: reboot recovery via reliable one-shot DJBC");
+            rec_wifi_destroy(&rt->wifi);
+            unmount_all_recovery_mounts(rt);
+            (void)rec_bcb_clear("/dev/block/by-name/misc");
+            (void)djbc_write_oneshot("/dev/block/by-name/misc", DJBC_MODE_RECOVERY,
+                                     NULL, (uint32_t)monotonic_ms(), NULL, 0U);
+            xring_usb_ctrl_shutdown(&rt->usb);
+            (void)xring_drm_force_bri0(&rt->drm);
+            xring_reboot_system();
+            break;
+
+        case REC_ACT_POWER_OFF:
+            rec_logf("action: true power off (RB_POWER_OFF, clearing BCB, BRI=0)");
+            rec_wifi_destroy(&rt->wifi);
+            unmount_all_recovery_mounts(rt);
+            (void)rec_bcb_clear("/dev/block/by-name/misc");
+            xring_usb_ctrl_shutdown(&rt->usb);
+            (void)xring_drm_force_bri0(&rt->drm);
+            xring_power_off();
+            break;
+
+        /* === Dual-Slot Preflight & Safe Coordination === */
+        case REC_ACT_OPEN_SLOT_SWITCH: {
+            rec_slot_health_t ha, hb;
+            (void)rec_boot_ctrl_inspect_slot("/dev/block/by-name", "/dev/block/by-name/super", 'a', &ha);
+            (void)rec_boot_ctrl_inspect_slot("/dev/block/by-name", "/dev/block/by-name/super", 'b', &hb);
+            rec_ui_set_slot_health(&rt->ui, &ha, &hb);
+            rec_ui_show_view(&rt->ui, REC_VIEW_SLOT_SWITCH);
+            break;
+        }
+
+        case REC_ACT_SLOT_STAGE_NEXT_ONLY: {
+            const char *tgt_suf = (rt->running_slot[0] == 'B' || rt->running_slot[0] == 'b') ? "_a" : "_b";
+            if (rec_boot_ctrl_switch_slot_hw("/dev/block/by-name/misc", "/dev/slot_bootable",
+                                             "/sys", tgt_suf, (uint32_t)monotonic_ms(),
+                                             status, sizeof(status)) == 0) {
+                snprintf(rt->next_boot_slot, sizeof(rt->next_boot_slot), "%s",
+                         tgt_suf[1] == 'a' ? "A" : "B");
+                sync_telemetry_to_ui(rt);
+                rec_ui_show_view(&rt->ui, REC_VIEW_SLOT_SWITCH);
+            } else {
+                rec_ui_set_status(&rt->ui, status);
+            }
+            break;
+        }
+
+        case REC_ACT_SLOT_UNDO_NEXT: {
+            const char *orig_suf = (rt->running_slot[0] == 'A' || rt->running_slot[0] == 'a') ? "_a" : "_b";
+            if (rec_boot_ctrl_switch_slot_hw("/dev/block/by-name/misc", "/dev/slot_bootable",
+                                             "/sys", orig_suf, (uint32_t)monotonic_ms(),
+                                             status, sizeof(status)) == 0) {
+                snprintf(rt->next_boot_slot, sizeof(rt->next_boot_slot), "%s", rt->running_slot);
+                sync_telemetry_to_ui(rt);
+                rec_ui_show_view(&rt->ui, REC_VIEW_SLOT_SWITCH);
+            }
+            break;
+        }
+
+        case REC_ACT_SLOT_SWITCH_AND_REBOOT_REC: {
+            const char *tgt_suf = (rt->running_slot[0] == 'B' || rt->running_slot[0] == 'b') ? "_a" : "_b";
+            if (rec_boot_ctrl_switch_slot_hw("/dev/block/by-name/misc", "/dev/slot_bootable",
+                                             "/sys", tgt_suf, (uint32_t)monotonic_ms(),
+                                             status, sizeof(status)) == 0) {
+                (void)rec_bcb_clear("/dev/block/by-name/misc");
+                (void)djbc_write_oneshot("/dev/block/by-name/misc", DJBC_MODE_RECOVERY,
+                                         NULL, (uint32_t)monotonic_ms(), NULL, 0U);
+                xring_usb_ctrl_shutdown(&rt->usb);
+                unmount_userdata_safe(rt);
+                (void)xring_drm_force_bri0(&rt->drm);
+                xring_reboot_system();
+            } else {
+                rec_ui_set_status(&rt->ui, status);
+            }
+            break;
+        }
+
+        /* === Native HDC Sideload & Fastbootd === */
+        case REC_ACT_OPEN_HDC_SIDELOAD:
+            (void)xring_usb_enter_hdc_sideload(&rt->usb, &rt->hdc_sl,
+                                               REC_HDC_STAGE_PKG, rt->ui.hdc_verify_enabled);
+            rec_screen_guard_set_task_inhibit(&rt->ui.screen_guard, 1, monotonic_ms());
+            rec_ui_update_hdc_state(&rt->ui, 0, 0U, NULL, rt->hdc_sl.log_buf);
+            rec_ui_show_view(&rt->ui, REC_VIEW_HDC_SIDELOAD);
+            sync_telemetry_to_ui(rt);
+            break;
+
+        case REC_ACT_STOP_SIDELOAD:
+            (void)xring_usb_exit_hdc_to_rescue(&rt->usb, &rt->hdc_sl, 1);
+            rec_screen_guard_set_task_inhibit(&rt->ui.screen_guard, 0, monotonic_ms());
+            rec_ui_update_hdc_state(&rt->ui, 0, 0U, NULL, rt->hdc_sl.log_buf);
+            rec_ui_show_view(&rt->ui, REC_VIEW_HOME);
+            sync_telemetry_to_ui(rt);
+            break;
+
+        case REC_ACT_PICK_PKG_INTERNAL:
+            (void)try_mount_userdata_rw(rt);
+            rt->ui.fm_enforce_mounts = 1;
+            rt->ui.file_mgr.pick_mode = REC_FM_PICK_UPDATE_PKG;
+            (void)rec_fm_switch_root(&rt->ui.file_mgr, REC_FM_ROOT_INTERNAL);
+            rec_ui_show_view(&rt->ui, REC_VIEW_FILE_MGR);
+            break;
+
+        case REC_ACT_PICK_PKG_OTG:
+            (void)set_partition_mounted(rt, REC_MNT_ID_USB_OTG, 1, 1);
+            rt->ui.fm_enforce_mounts = 1;
+            rt->ui.file_mgr.pick_mode = REC_FM_PICK_UPDATE_PKG;
+            (void)rec_fm_switch_root(&rt->ui.file_mgr, REC_FM_ROOT_OTG);
+            rec_ui_show_view(&rt->ui, REC_VIEW_FILE_MGR);
+            break;
+
+        case REC_ACT_ENTER_FASTBOOTD:
+            (void)activate_fastbootd_mode(rt);
+            break;
+
+        case REC_ACT_EXIT_FASTBOOTD:
+            (void)xring_usb_exit_fastboot_to_rescue(&rt->usb, 1);
+            rec_ui_show_view(&rt->ui, REC_VIEW_HOME);
+            sync_telemetry_to_ui(rt);
+            break;
+
+        /* === 17-Partition Mount Manager === */
+        case REC_ACT_OPEN_MOUNT:
+            refresh_mount_table_to_ui(rt);
+            rec_ui_show_view(&rt->ui, REC_VIEW_MOUNT);
+            break;
+
+        case REC_ACT_TOGGLE_MOUNT_ITEM:
+            (void)set_partition_mounted(rt, rt->ui.pending_mount_id,
+                                        rt->ui.pending_mount_enable,
+                                        rt->ui.pending_mount_rw);
+            break;
+
+        case REC_ACT_REMOUNT_TOGGLE_RW:
+            (void)remount_partition_rw_toggle(rt, rt->ui.pending_mount_id,
+                                              rt->ui.pending_mount_rw);
+            break;
+
+        case REC_ACT_MOUNT_COMMON:
+            (void)set_partition_mounted(rt, REC_MNT_ID_SYSTEM, 1, 0);
+            (void)set_partition_mounted(rt, REC_MNT_ID_VENDOR, 1, 0);
+            (void)set_partition_mounted(rt, REC_MNT_ID_SYS_PROD, 1, 0);
+            (void)set_partition_mounted(rt, REC_MNT_ID_DATA, 1, 1);
+            if (!rt->otg_mounted && !is_usb_pc_connected(rt)) {
+                (void)set_partition_mounted(rt, REC_MNT_ID_USB_OTG, 1, 1);
+            }
+            break;
+
+        case REC_ACT_UNMOUNT_ALL:
+            for (int id = (int)REC_MNT_ENTRY_COUNT - 1; id >= 0; --id) {
+                (void)set_partition_mounted(rt, (rec_mnt_id_t)id, 0, 0);
+            }
+            break;
+
+        /* === File Manager === */
+        case REC_ACT_OPEN_FILE_MGR:
+            if (rt->ui.file_mgr.active_root == REC_FM_ROOT_INTERNAL) {
+                (void)try_mount_userdata_rw(rt);
+            }
+            refresh_mount_table_to_ui(rt);
+            rt->ui.fm_enforce_mounts = 1;
+            rt->ui.file_mgr.pick_mode = REC_FM_PICK_NONE;
+            rt->ui.status_banner[0] = '\0';
+            (void)rec_fm_refresh(&rt->ui.file_mgr);
+            rec_ui_show_view(&rt->ui, REC_VIEW_FILE_MGR);
+            break;
+
+        case REC_ACT_FM_MOUNT_REQUIRED:
+            if (set_partition_mounted(rt, rt->ui.pending_mount_id, 1, rt->ui.pending_mount_rw) == 0) {
+                rt->ui.status_banner[0] = '\0';
+                (void)rec_fm_refresh(&rt->ui.file_mgr);
+            } else {
+                rec_ui_set_status(&rt->ui, "挂载失败: 请检查分区或 OTG 连接");
+            }
+            rec_ui_show_view(&rt->ui, REC_VIEW_FILE_MGR);
+            break;
+
+        case REC_ACT_FM_PASTE:
+            if (rec_fm_paste_clipboard(&rt->ui.file_mgr) == 0) {
+                rt->ui.status_banner[0] = '\0';
+            } else {
+                rec_ui_set_status(&rt->ui, "粘贴失败: 目标只读或磁盘空间不足");
+            }
+            rec_ui_show_view(&rt->ui, REC_VIEW_FILE_MGR);
+            break;
+
+        case REC_ACT_FM_RENAME_COMMIT:
+            if (rt->ui.file_mgr.selected_idx >= 0 &&
+                (uint32_t)rt->ui.file_mgr.selected_idx < rt->ui.file_mgr.entry_count) {
+                (void)rec_fm_rename_in_dir(
+                    rt->ui.file_mgr.entries[rt->ui.file_mgr.selected_idx].full_path,
+                    rt->ui.fm_rename_buf, NULL, 0U);
+                (void)rec_fm_refresh(&rt->ui.file_mgr);
+            }
+            rec_ui_show_view(&rt->ui, REC_VIEW_FILE_MGR);
+            break;
+
+        case REC_ACT_FM_CHMOD_COMMIT:
+            if (rt->ui.file_mgr.selected_idx >= 0 &&
+                (uint32_t)rt->ui.file_mgr.selected_idx < rt->ui.file_mgr.entry_count) {
+                (void)rec_fm_chmod_entry(
+                    rt->ui.file_mgr.entries[rt->ui.file_mgr.selected_idx].full_path,
+                    (mode_t)rt->ui.fm_chmod_mode);
+                (void)rec_fm_refresh(&rt->ui.file_mgr);
+            }
+            rec_ui_show_view(&rt->ui, REC_VIEW_FILE_MGR);
+            break;
+
+        case REC_ACT_FM_DELETE_COMMIT:
+            if (rt->ui.file_mgr.selected_idx >= 0 &&
+                (uint32_t)rt->ui.file_mgr.selected_idx < rt->ui.file_mgr.entry_count) {
+                (void)rec_fm_delete_entry(
+                    rt->ui.file_mgr.entries[rt->ui.file_mgr.selected_idx].full_path);
+                (void)rec_fm_refresh(&rt->ui.file_mgr);
+            }
+            rec_ui_show_view(&rt->ui, REC_VIEW_FILE_MGR);
+            break;
+
+        /* === Flash, Backup, Restore & Task Runner === */
+        case REC_ACT_OPEN_BACKUP_FLASH:
+            rec_ui_show_view(&rt->ui, REC_VIEW_BACKUP_FLASH);
+            break;
+
+        case REC_ACT_CHOOSE_FLASH_FILE:
+            (void)try_mount_userdata_rw(rt);
+            rt->ui.fm_enforce_mounts = 1;
+            rt->ui.file_mgr.pick_mode = REC_FM_PICK_FLASH_PKG;
+            (void)rec_fm_refresh(&rt->ui.file_mgr);
+            rec_ui_show_view(&rt->ui, REC_VIEW_FILE_MGR);
+            break;
+
+        case REC_ACT_SCAN_BACKUP_SETS: {
+            (void)try_mount_userdata_rw(rt);
+            if (!rt->otg_mounted && !is_usb_pc_connected(rt)) {
+                (void)set_partition_mounted(rt, REC_MNT_ID_USB_OTG, 1, 1);
+            }
+            rec_backup_set_entry_t sets[REC_MAX_BACKUP_SETS];
+            uint32_t cnt = rec_storage_scan_backup_sets(
+                REC_BK_PARENT_INTERNAL,
+                rt->otg_mounted ? REC_BK_PARENT_OTG : NULL,
+                sets);
+            rec_logf("scan_backup_sets count=%u otg=%d", cnt, rt->otg_mounted);
+            rec_ui_set_backup_sets(&rt->ui, sets, cnt);
+            rec_ui_show_view(&rt->ui, REC_VIEW_RESTORE_SELECT);
+            break;
+        }
+
+        case REC_ACT_EXECUTE_CONFIRMED_TASK:
+            execute_confirmed_task(rt);
+            break;
+
+        /* === Wipe & Lossless Maintenance === */
+        case REC_ACT_EXECUTE_WIPE_F2FS_V2:
+            rec_screen_guard_set_task_inhibit(&rt->ui.screen_guard, 1, monotonic_ms());
+            unmount_userdata_safe(rt);
+            if (rec_storage_format_userdata_f2fs_v2("/dev/block/by-name/userdata",
+                                                    REC_DATA_MNT_DIR, NULL,
+                                                    &rt->ui.wipe_sm, 0,
+                                                    status, sizeof(status)) == 0) {
+                (void)rec_bcb_clear("/dev/block/by-name/misc");
+                rec_ui_set_status(&rt->ui, status);
+                rec_ui_show_view(&rt->ui, REC_VIEW_HOME);
+            } else {
+                rec_ui_set_status(&rt->ui, status);
+            }
+            rec_screen_guard_set_task_inhibit(&rt->ui.screen_guard, 0, monotonic_ms());
+            break;
+
+        case REC_ACT_RUN_LOSSLESS_FSCK: {
+            int was_mounted = rt->data_mounted;
+            rec_screen_guard_set_task_inhibit(&rt->ui.screen_guard, 1, monotonic_ms());
+            unmount_userdata_safe(rt);
+            rec_maint_stats_t mst;
+            int frc = rec_storage_lossless_fsck_and_clean("/dev/block/by-name/userdata",
+                                                          NULL, NULL, NULL,
+                                                          &mst, status, sizeof(status));
+            if (try_mount_userdata_rw(rt) == 0) {
+                (void)rec_storage_clean_hotbind_stages(REC_DIJUN_VENDOR_DIR, &mst);
+                sync_runtime_cfg_cache_from_mounted_data();
+                unmount_userdata_safe(rt);
+                if (was_mounted) {
+                    (void)try_mount_userdata_rw(rt);
+                }
+            }
+            rec_logf("lossless_fsck rc=%d fsck_exit=%d removed=%u",
+                     frc, mst.fsck_exit_code, mst.removed_files + mst.removed_dirs);
+            snprintf(status, sizeof(status),
+                     "已完成缓存清理与无损检查 (fsck=%d, 清理 %u 项)",
+                     mst.fsck_exit_code, mst.removed_files + mst.removed_dirs);
+            rec_ui_set_status(&rt->ui, status);
+            rec_ui_show_view(&rt->ui, REC_VIEW_HOME);
+            rec_screen_guard_set_task_inhibit(&rt->ui.screen_guard, 0, monotonic_ms());
+            break;
+        }
+
+        /* === Settings HW Sync === */
+        case REC_ACT_APPLY_SETTINGS_HW:
+            xring_haptics_set_enabled(&rt->input.haptics, rt->ui.haptics_enabled);
+            xring_haptics_set_strength_pct(&rt->input.haptics, rt->ui.haptic_strength_pct);
+            if (rt->ui.vib_test_pulse_pending) {
+                rt->ui.vib_test_pulse_pending = 0;
+                xring_haptics_play_preset(&rt->input, XRING_HAP_SWITCH_TOGGLE);
+            }
+            if (!rt->drm.als_valid) {
+                rt->ui.auto_brightness = 0;
+                xring_drm_set_auto_brightness(&rt->drm, 0);
+                (void)xring_drm_set_brightness_pct(&rt->drm, rt->ui.brightness_pct);
+            } else {
+                xring_drm_set_auto_brightness(&rt->drm, rt->ui.auto_brightness);
+                if (!rt->ui.auto_brightness) {
+                    (void)xring_drm_set_brightness_pct(&rt->drm, rt->ui.brightness_pct);
+                } else {
+                    (void)xring_drm_poll_als_auto_brightness(
+                        &rt->drm, "/sys",
+                        rt->data_mounted ? REC_DIJUN_VENDOR_DIR : REC_RUNTIME_CFG_CACHE);
+                }
+            }
+            break;
+
+        /* === Advanced: SELinux, Logs & Closed-Loop 6-Digit PIN === */
+        case REC_ACT_APPLY_SELINUX_MODE: {
+            int was_mounted = rt->data_mounted;
+            if (try_mount_userdata_rw(rt) == 0) {
+                (void)rec_storage_set_selinux_mode(REC_DIJUN_VENDOR_DIR, rt->ui.pending_selinux_mode);
+                sync_runtime_cfg_cache_from_mounted_data();
+                sync();
+                if (!was_mounted) {
+                    unmount_userdata_safe(rt);
+                }
+                sync_telemetry_to_ui(rt);
+            }
+            rec_ui_show_view(&rt->ui, REC_VIEW_ADVANCED);
+            break;
+        }
+
+        case REC_ACT_EXPORT_RESCUE_BUNDLE: {
+            (void)try_mount_userdata_rw(rt);
+            if (!rt->otg_mounted && !is_usb_pc_connected(rt)) {
+                (void)set_partition_mounted(rt, REC_MNT_ID_USB_OTG, 1, 1);
+            }
+            const char *dst = rt->otg_mounted ? REC_BUNDLE_OTG : REC_BUNDLE_INTERNAL;
+            rec_export_stats_t est;
+            if (rec_storage_export_rescue_bundle("/sys/fs/pstore", "/data/log",
+                                                 REC_LOG_FILE_PATH, "/dev/block/by-name",
+                                                 dst, &est) == 0) {
+                rec_logf("export_rescue_bundle ok dst=%s entries=%u", dst, est.total_manifest_entries);
+                snprintf(status, sizeof(status), "诊断包已导出: %s (共 %u 项)",
+                         dst, est.total_manifest_entries);
+            } else {
+                rec_logf("export_rescue_bundle failed dst=%s", dst);
+                snprintf(status, sizeof(status), "诊断包导出失败: 存储不可写");
+            }
+            rec_ui_set_status(&rt->ui, status);
+            rec_ui_show_view(&rt->ui, REC_VIEW_HOME);
+            break;
+        }
+
+        case REC_ACT_OPEN_LOG_VIEWER:
+        case REC_ACT_LOG_SOURCE_PSTORE: {
+            char lbuf[3584] = {0};
+            (void)rec_storage_read_log_tail("/sys/fs/pstore", 1, lbuf, sizeof(lbuf));
+            rec_ui_set_log_content(&rt->ui, 0, lbuf);
+            rec_ui_show_view(&rt->ui, REC_VIEW_LOG_VIEWER);
+            break;
+        }
+
+        case REC_ACT_LOG_SOURCE_DMESG: {
+            char lbuf[3584] = {0};
+            (void)rec_storage_read_dmesg_tail(NULL, lbuf, sizeof(lbuf));
+            rec_ui_set_log_content(&rt->ui, 1, lbuf);
+            rec_ui_show_view(&rt->ui, REC_VIEW_LOG_VIEWER);
+            break;
+        }
+
+        case REC_ACT_LOG_SOURCE_RECOVERY: {
+            char lbuf[3584] = {0};
+            (void)rec_storage_read_log_tail(REC_LOG_FILE_PATH, 0, lbuf, sizeof(lbuf));
+            rec_ui_set_log_content(&rt->ui, 2, lbuf);
+            rec_ui_show_view(&rt->ui, REC_VIEW_LOG_VIEWER);
+            break;
+        }
+
+        case REC_ACT_LOG_EXPORT_INTERNAL:
+        case REC_ACT_LOG_EXPORT_OTG: {
+            int to_otg = (act == REC_ACT_LOG_EXPORT_OTG);
+            if (to_otg) (void)set_partition_mounted(rt, REC_MNT_ID_USB_OTG, 1, 1);
+            else (void)try_mount_userdata_rw(rt);
+            char saved[256] = {0};
+            const char *fn = (rt->ui.log_tab == 0) ? "pstore_crash.log"
+                             : (rt->ui.log_tab == 1 ? "dmesg_kernel.log" : "recovery_session.log");
+            if (rec_storage_export_log_text(to_otg ? REC_LOG_EXPORT_OTG : REC_LOG_EXPORT_INTERNAL,
+                                            fn, rt->ui.log_text, saved, sizeof(saved)) == 0) {
+                snprintf(status, sizeof(status), "日志已保存: %s", saved);
+            } else {
+                snprintf(status, sizeof(status), "日志导出失败: 目标存储未挂载或只读");
+            }
+            rec_ui_set_status(&rt->ui, status);
+            rec_ui_show_view(&rt->ui, REC_VIEW_HOME);
+            break;
+        }
+
+        case REC_ACT_PIN_COMMIT_NEW: {
+            int was_mounted = rt->data_mounted;
+            if (try_mount_userdata_rw(rt) == 0) {
+                (void)mkdir_p_path(REC_DIJUN_VENDOR_DIR, 0755);
+                uint8_t salt16[16];
+                uint64_t ns = monotonic_ns();
+                for (int i = 0; i < 16; ++i) salt16[i] = (uint8_t)((ns >> ((i % 8) * 8)) ^ (i * 0x5AU));
+                if (rec_pin_write_hash_file(REC_PIN_HASH_FILE, rt->ui.pin_committed_buf,
+                                            salt16, REC_PIN_DEFAULT_ITERS) == 0) {
+                    sync_runtime_cfg_cache_from_mounted_data();
+                    (void)rec_pin_load_state(REC_RUNTIME_PIN_CACHE, &rt->pin);
+                    rt->pin.unlocked = 1;
+                    xring_usb_mark_pin_unlocked();
+                    sync();
+                    if (!was_mounted) {
+                        unmount_userdata_safe(rt);
+                    }
+                    sync_telemetry_to_ui(rt);
+                    rec_ui_set_status(&rt->ui, rec_tr(rt->ui.lang, REC_STR_PIN_SAVED_MSG));
+                } else if (!was_mounted) {
+                    unmount_userdata_safe(rt);
+                }
+            }
+            rec_ui_show_view(&rt->ui, REC_VIEW_ADVANCED);
+            break;
+        }
+
+        case REC_ACT_PIN_CLEAR_EXISTING: {
+            int was_mounted = rt->data_mounted;
+            if (rt->ui.pin_clear_verified && try_mount_userdata_rw(rt) == 0) {
+                rt->ui.pin_clear_verified = 0;
+                (void)rec_pin_clear_hash_file(REC_PIN_HASH_FILE, &rt->pin);
+                sync_runtime_cfg_cache_from_mounted_data();
+                (void)unlink(XRING_PIN_UNLOCK_STAMP);
+                sync();
+                if (!was_mounted) {
+                    unmount_userdata_safe(rt);
+                }
+                sync_telemetry_to_ui(rt);
+                rec_ui_set_status(&rt->ui, rec_tr(rt->ui.lang, REC_STR_PIN_CLEARED_MSG));
+            }
+            rec_ui_show_view(&rt->ui, REC_VIEW_ADVANCED);
+            break;
+        }
+
+        case REC_ACT_WIFI_TOGGLE:
+            rec_logf("action: wifi master toggle enable=%d", rt->ui.wifi_req_enable);
+            rec_wifi_request_enable(&rt->wifi, rt->ui.wifi_req_enable);
+            break;
+
+        case REC_ACT_WIFI_SCAN:
+            rec_wifi_request_scan(&rt->wifi);
+            break;
+
+        case REC_ACT_WIFI_CONNECT:
+            rec_logf("action: wifi connect sec=%d", (int)rt->ui.wifi_target_ap.sec);
+            rec_wifi_request_connect(&rt->wifi, &rt->ui.wifi_target_ap, rt->ui.wifi_pass_buf);
+            memset(rt->ui.wifi_pass_buf, 0, sizeof(rt->ui.wifi_pass_buf));
+            break;
+
+        case REC_ACT_WIFI_DISCONNECT:
+            rec_logf("action: wifi disconnect");
+            rec_wifi_request_disconnect(&rt->wifi);
+            break;
+
+        case REC_ACT_WIFI_TOGGLE_HDC:
+            rec_logf("action: wireless hdc toggle enable=%d", rt->ui.wifi_req_hdc_enable);
+            rec_wifi_set_wireless_hdc(&rt->wifi, rt->ui.wifi_req_hdc_enable);
+            break;
+
+        default:
+            break;
+    }
+}
+
+/* === Deterministic Offline `1440x3200` BMP Preview Renderer (`--headless-render-bmp`) === */
+static int run_headless_render_cli(int argc, char **argv) {
+    const char *bmp_out = NULL;
+    const char *ttf_path = REC_DEFAULT_TTF_PATH;
+    const char *view_arg = "home_dark";
+    rec_ui_view_t view = REC_VIEW_HOME;
+    rec_ui_theme_t theme = REC_THEME_OLED_DARK;
+    rec_lang_t lang = REC_LANG_ZH;
+    int lockscreen = 0;
+    int intro_ms = -1;
+
+    for (int i = 1; i < argc; ++i) {
+        if (strcmp(argv[i], "--headless-render-bmp") == 0 && i + 1 < argc) {
+            bmp_out = argv[++i];
+        } else if (strcmp(argv[i], "--ttf") == 0 && i + 1 < argc) {
+            ttf_path = argv[++i];
+        } else if (strcmp(argv[i], "--view") == 0 && i + 1 < argc) {
+            view_arg = argv[++i];
+            if (strcmp(view_arg, "intro_f1") == 0)      intro_ms = 275;
+            else if (strcmp(view_arg, "intro_f2") == 0) intro_ms = 900;
+            else if (strcmp(view_arg, "intro_f3") == 0) intro_ms = 2225;
+            else if (strcmp(view_arg, "intro_f4") == 0) intro_ms = 2625;
+            else if (rec_ui_parse_view_arg(view_arg, &view, &theme, &lang, &lockscreen) != 0) {
+                fprintf(stderr, "unknown --view argument: %s\n", view_arg);
+                return 2;
+            }
+        }
+    }
+    if (!bmp_out) return 2;
+
+    xring_drm_ctx_t drm;
+    if (xring_drm_init(&drm, 1, "/tmp/rec_headless_bl", 0ULL) != 0) {
+        return 3;
+    }
+
+    rec_pin_state_t pin;
+    (void)rec_pin_load_state(NULL, &pin);
+    if (strcmp(view_arg, "pin_boot_lock") == 0) {
+        pin.configured = 1;
+        pin.unlocked = 0;
+        pin.input_len = 2;
+    } else if (view == REC_VIEW_PIN_PAD) {
+        pin.configured = 1;
+        pin.unlocked = 1;
+        pin.input_len = 3;
+    }
+
+    rec_runtime_t rt;
+    memset(&rt, 0, sizeof(rt));
+    rt.drm = drm;
+    rt.pin = pin;
+
+    if (rec_ui_init(&rt.ui, ttf_path, theme, &rt.pin, ui_present_bridge, NULL, &rt) != 0) {
+        xring_drm_destroy(&rt.drm);
+        return 4;
+    }
+    if (lang != REC_LANG_ZH) {
+        rec_ui_set_lang(&rt.ui, lang);
+    }
+
+    if (intro_ms >= 0) {
+        rec_ui_tick(&rt.ui, 32U);
+        size_t fb_bytes = XRING_FB_SIZE_BYTES;
+        uint32_t *home_ref = (uint32_t *)malloc(fb_bytes);
+        if (!home_ref) {
+            rec_ui_destroy(&rt.ui);
+            xring_drm_destroy(&rt.drm);
+            return 4;
+        }
+        memcpy(home_ref, rt.drm.shadow_fb, fb_bytes);
+        rec_intro_render_frame(rt.drm.shadow_fb, home_ref, (uint32_t)intro_ms);
+        free(home_ref);
+
+        int exp_rc = xring_drm_export_bmp(&rt.drm, bmp_out);
+        xring_fb_stats_t st;
+        xring_drm_compute_stats(&rt.drm, 0x00000000U, &st);
+        printf("HEADLESS_RENDER view=%s intro_ms=%d bmp=%s rc=%d non_bg=%llu blue=%llu crc32=0x%08x\n",
+               view_arg, intro_ms, bmp_out, exp_rc,
+               (unsigned long long)st.non_bg_pixels,
+               (unsigned long long)st.accent_blue_pixels,
+               st.frame_crc32);
+        rec_ui_destroy(&rt.ui);
+        xring_drm_destroy(&rt.drm);
+        return (exp_rc == 0 && st.non_bg_pixels > 2000ULL) ? 0 : 5;
+    }
+
+    /* Populate realistic showcase states for offline screenshots */
+    if (lockscreen) {
+        rt.ui.screen_guard.state = REC_SCR_AWAKE_LOCKED;
+        rt.ui.screen_guard.slide_permille = 0;
+        rec_ui_sync_lock_overlay(&rt.ui);
+    } else if (strcmp(view_arg, "slot_switch") == 0) {
+        snprintf(rt.ui.telemetry.running_slot, sizeof(rt.ui.telemetry.running_slot), "B");
+        snprintf(rt.ui.telemetry.next_boot_slot, sizeof(rt.ui.telemetry.next_boot_slot), "B");
+        rec_slot_health_t ha = { 1, 1, 0, 0, 0ULL, 0 };
+        rec_slot_health_t hb = { 1, 1, 1, 1, 2688ULL * 1024ULL * 1024ULL, 1 };
+        rec_ui_set_slot_health(&rt.ui, &ha, &hb);
+    } else if (strcmp(view_arg, "hdc_active") == 0) {
+        rec_ui_update_hdc_state(&rt.ui, 1, 64U, "正在写入分区",
+            "[ffs.hdc] host connected: hdc sideload uniohos-next-7.0-dijun.zip\n"
+            "[stream] received 1842 / 2880 MiB (CRC32 OK)\n"
+            "[ota] writing logical partition system_b ...");
+    } else if (strcmp(view_arg, "hdc_done") == 0) {
+        rec_ui_update_hdc_state(&rt.ui, 2, 100U, "更新完成",
+            "[ffs.hdc] package verification PASSED (RSA-4096-PSS + SHA-256)\n"
+            "[ota] flashed boot_b, init_boot_b, vendor_boot_b, system_b, vendor_b\n"
+            "[done] 100% completed cleanly, zero GPT modifications.");
+    } else if (view == REC_VIEW_MOUNT) {
+        rec_mount_table_t mt;
+        memset(&mt, 0, sizeof(mt));
+        mt.mounted[REC_MNT_ID_SYSTEM] = 1;  snprintf(mt.fstype[REC_MNT_ID_SYSTEM], 24, "erofs");
+        mt.mounted[REC_MNT_ID_VENDOR] = 1;  snprintf(mt.fstype[REC_MNT_ID_VENDOR], 24, "erofs");
+        mt.mounted[REC_MNT_ID_DATA] = 1;    mt.mounted_rw[REC_MNT_ID_DATA] = 1; snprintf(mt.fstype[REC_MNT_ID_DATA], 24, "f2fs");
+        mt.mounted[REC_MNT_ID_METADATA] = 1; mt.mounted_rw[REC_MNT_ID_METADATA] = 0; snprintf(mt.fstype[REC_MNT_ID_METADATA], 24, "f2fs");
+        mt.mounted[REC_MNT_ID_PERSIST] = 1; mt.mounted_rw[REC_MNT_ID_PERSIST] = 0; snprintf(mt.fstype[REC_MNT_ID_PERSIST], 24, "ext4");
+        rec_ui_set_mounts(&rt.ui, &mt);
+    } else if (view == REC_VIEW_FILE_MGR) {
+        rt.ui.file_mgr.entry_count = 4U;
+        rt.ui.file_mgr.selected_idx = 2;
+        snprintf(rt.ui.file_mgr.entries[0].name, 96, "Download");
+        snprintf(rt.ui.file_mgr.entries[0].full_path, 256, "/data/media/0/Download");
+        rt.ui.file_mgr.entries[0].is_dir = 1; rt.ui.file_mgr.entries[0].mode = 0755U;
+        snprintf(rt.ui.file_mgr.entries[1].name, 96, "UniOHOS");
+        snprintf(rt.ui.file_mgr.entries[1].full_path, 256, "/data/media/0/UniOHOS");
+        rt.ui.file_mgr.entries[1].is_dir = 1; rt.ui.file_mgr.entries[1].mode = 0755U;
+        snprintf(rt.ui.file_mgr.entries[2].name, 96, "init_boot_custom.img");
+        snprintf(rt.ui.file_mgr.entries[2].full_path, 256, "/data/media/0/init_boot_custom.img");
+        rt.ui.file_mgr.entries[2].is_dir = 0; rt.ui.file_mgr.entries[2].mode = 0644U;
+        rt.ui.file_mgr.entries[2].size_bytes = 8ULL * 1024ULL * 1024ULL;
+        snprintf(rt.ui.file_mgr.entries[3].name, 96, "uniohos-ksu-module.zip");
+        snprintf(rt.ui.file_mgr.entries[3].full_path, 256, "/data/media/0/uniohos-ksu-module.zip");
+        rt.ui.file_mgr.entries[3].is_dir = 0; rt.ui.file_mgr.entries[3].mode = 0644U;
+        rt.ui.file_mgr.entries[3].size_bytes = 24ULL * 1024ULL * 1024ULL;
+        snprintf(rt.ui.file_mgr.clip_path, 256, "/data/media/0/Download/uniohos-ksu-module.zip");
+        snprintf(rt.ui.file_mgr.clip_leaf, 96, "uniohos-ksu-module.zip");
+    } else if (strcmp(view_arg, "flash_img") == 0 || strcmp(view_arg, "backup_flash") == 0) {
+        rt.ui.bkflash_tab = 0;
+        rt.ui.selected_flash_target_idx = 1U;
+        rt.ui.flash_slot_mode = REC_FLASH_SLOT_B;
+        rec_ui_select_flash_file(&rt.ui, "/data/media/0/Download/init_boot_b.img",
+                                 "init_boot_b.img", 8ULL * 1024ULL * 1024ULL, 0);
+    } else if (strcmp(view_arg, "backup_all") == 0) {
+        rt.ui.bkflash_tab = 1;
+        rt.ui.backup_part_mask = REC_BK_MASK_DEFAULT;
+    } else if (strcmp(view_arg, "restore_select") == 0) {
+        rec_backup_set_entry_t demo;
+        memset(&demo, 0, sizeof(demo));
+        snprintf(demo.dir_path, sizeof(demo.dir_path), "/data/media/0/UniOHOS/Backups/bk_20261201");
+        snprintf(demo.display_name, sizeof(demo.display_name), "bk_20261201");
+        demo.avail_part_mask = 0x77FU;
+        demo.part_count = 10U;
+        demo.total_bytes = 6420ULL * 1024ULL * 1024ULL;
+        demo.has_sha256sums = 1;
+        rec_ui_set_backup_sets(&rt.ui, &demo, 1U);
+    } else if (strcmp(view_arg, "task_confirm") == 0) {
+        snprintf(rt.ui.task_summary_lines, sizeof(rt.ui.task_summary_lines),
+                 "分区镜像 (.img): /data/media/0/Download/init_boot_b.img\n"
+                 "目标分区: Init_boot (引导) (槽位 B)\n"
+                 "刷写前校验: ON (SHA-256)");
+    } else if (strcmp(view_arg, "task_progress") == 0) {
+        rec_ui_update_task_progress(&rt.ui, 0, 0, 100U,
+            "已完成镜像刷入 (8 MiB, sha256=89ab41e2f019c4d2...)",
+            "=== UniOHOS Recovery Task Runner ===\n"
+            "[verify] SHA-256 computed: 89ab41e2f019c4d2...\n"
+            "[write] /dev/block/by-name/init_boot_b (8388608 bytes) OK\n"
+            "[sync] fsync completed cleanly.");
+    } else if (strcmp(view_arg, "terminal_sym") == 0) {
+        rt.ui.term_sym_mode = 1;
+    } else if (view == REC_VIEW_SETTINGS || view == REC_VIEW_SLEEP_PICKER) {
+        /* Showcase real dijun bare-metal Recovery layout (honest manual brightness + 4 presets) */
+        rec_ui_set_als_available(&rt.ui, 0);
+    } else if (view == REC_VIEW_LOG_VIEWER) {
+        rec_ui_set_log_content(&rt.ui, 0,
+            "=== /sys/fs/pstore/console-ramoops-0 ===\n"
+            "[   12.104882] xring-drm e8800000.dpu: CRTC-0 1440x3200@120 atomic modeset OK\n"
+            "[   12.318009] cs40l26_input: DVL PWLE + 5.25ms 30Hz CLAB active brake armed\n"
+            "[   12.609412] uniohos-recovery: running_slot=B next_slot=B zero-GPT-write OK\n");
+    } else if (view == REC_VIEW_WIFI || view == REC_VIEW_WIFI_PASS) {
+        rec_wifi_snapshot_t ws;
+        memset(&ws, 0, sizeof(ws));
+        ws.enabled = 1;
+        ws.state = REC_WIFI_CONNECTED;
+        ws.wireless_hdc_enabled = 1;
+        ws.wireless_hdc_active = 1;
+        ws.wireless_hdc_port = REC_WIFI_TCP_HDC_PORT;
+        ws.pin_allowed = 1;
+        snprintf(ws.connected_ssid, sizeof(ws.connected_ssid), "UniOHOS-5G");
+        snprintf(ws.ip_addr, sizeof(ws.ip_addr), "192.168.1.168");
+        snprintf(ws.gateway, sizeof(ws.gateway), "192.168.1.1");
+        snprintf(ws.dns_addr, sizeof(ws.dns_addr), "192.168.1.1");
+        ws.connected_freq_mhz = 5180;
+        ws.connected_rssi_dbm = -46;
+        ws.connected_bw_mhz = 160;
+        ws.connected_link_mbps = 2882;
+        snprintf(ws.status_msg, sizeof(ws.status_msg), "已连接");
+        static const char kShowcaseScan[] =
+            "bssid / frequency / signal level / flags / ssid\n"
+            "aa:bb:cc:dd:ee:01\t5180\t-46\t[WPA2-PSK+SAE-CCMP][ESS]\tUniOHOS-5G\n"
+            "aa:bb:cc:dd:ee:02\t6155\t-54\t[WPA2-SAE-CCMP][ESS]\tLab-WiFi7-6G\n"
+            "aa:bb:cc:dd:ee:03\t2437\t-64\t[ESS]\tGuest-Open\n"
+            "aa:bb:cc:dd:ee:04\t5745\t-71\t[WPA2-PSK-CCMP][ESS]\tStudio-Office\n";
+        ws.ap_count = rec_wifi_parse_scan_results(kShowcaseScan, ws.connected_ssid, ws.aps, REC_WIFI_MAX_APS);
+        rec_ui_update_wifi(&rt.ui, &ws);
+        if (view == REC_VIEW_WIFI_PASS && ws.ap_count >= 2U) {
+            rt.ui.wifi_target_ap = ws.aps[1];
+            snprintf(rt.ui.wifi_pass_buf, sizeof(rt.ui.wifi_pass_buf), "Pass2026");
+            rt.ui.wifi_pass_show = 1;
+        }
+    }
+
+    if (view != REC_VIEW_HOME) {
+        rec_ui_show_view(&rt.ui, view);
+    }
+    rec_ui_tick(&rt.ui, 32U);
+
+    int exp_rc = xring_drm_export_bmp(&rt.drm, bmp_out);
+    xring_fb_stats_t st;
+    xring_drm_compute_stats(&rt.drm, rec_ui_current_bg_rgb24(&rt.ui), &st);
+    printf("HEADLESS_RENDER view=%s theme=%d bmp=%s rc=%d non_bg=%llu blue=%llu green=%llu red=%llu text=%llu crc32=0x%08x\n",
+           view_arg, (int)theme, bmp_out, exp_rc,
+           (unsigned long long)st.non_bg_pixels,
+           (unsigned long long)st.accent_blue_pixels,
+           (unsigned long long)st.ready_green_pixels,
+           (unsigned long long)st.danger_red_pixels,
+           (unsigned long long)st.contrast_text_pixels,
+           st.frame_crc32);
+
+    rec_ui_destroy(&rt.ui);
+    xring_drm_destroy(&rt.drm);
+    return (exp_rc == 0 && st.non_bg_pixels > 40000ULL && st.contrast_text_pixels > 3000ULL) ? 0 : 5;
+}
+
+int main(int argc, char **argv) {
+    /* 0. Built-in `/bin/reboot` & `/bin/poweroff` multi-call applets + `--reboot*` flags
+     *    (MUST run BEFORE `getpid() != 1` exit check so shell/console commands work!) */
+    xring_pwr_cmd_t pwr_cmd = XRING_PWR_CMD_NONE;
+    const char *dry_run_root = NULL;
+    int pwr_parse_rc = xring_parse_multicall_power_args(argc, argv, &pwr_cmd, &dry_run_root);
+    if (pwr_parse_rc != 0) {
+        fprintf(stderr, "Usage: reboot [-f] [system|bootloader|recovery|fastboot|fastbootd] | poweroff [-f]\n");
+        return 2;
+    }
+    if (pwr_cmd != XRING_PWR_CMD_NONE) {
+        return xring_execute_multicall_power(pwr_cmd, dry_run_root) == 0 ? 0 : 1;
+    }
+
+    /* 1. Offline CLI inspection & headless verification modes */
+    if (argc >= 2) {
+        if (strcmp(argv[1], "--version") == 0) {
+            printf("dijun-recovery %s (UniOHOS Recovery, 1440x3200@120fps, HDC Sideload, Fastbootd 512MiB, zero-GPT-write)\n",
+                   REC_VERSION_STR);
+            return 0;
+        }
+        if (strcmp(argv[1], "--print-f2fs-spec") == 0) {
+            char mkfs_cmd[512], mnt_opts[256];
+            const char *blk = (argc >= 3) ? argv[2] : "/dev/block/by-name/userdata";
+            if (rec_storage_build_f2fs_spec(blk, mkfs_cmd, sizeof(mkfs_cmd),
+                                            mnt_opts, sizeof(mnt_opts)) != 0) {
+                return 1;
+            }
+            printf("MKFS_CMD=%s\nMOUNT_OPTS=%s\n", mkfs_cmd, mnt_opts);
+            return 0;
+        }
+        if (strcmp(argv[1], "--verify-dsot") == 0 && argc >= 4) {
+            sota_verify_summary_t sum;
+            char err[192] = {0};
+            int rc = sota_verify_package_v21(argv[2], argv[3], 0U, NULL, NULL,
+                                             NULL, NULL, &sum, err, sizeof(err));
+            if (rc != 0) {
+                fprintf(stderr, "DSOT_VERIFY_FAIL rc=%d err=%s\n", rc, err);
+                return 1;
+            }
+            printf("DSOT_VERIFY_PASS targets=%u arb=%u slot=%s\n",
+                   sum.num_targets, sum.anti_rollback_seq, sum.target_slot);
+            return 0;
+        }
+        for (int i = 1; i < argc; ++i) {
+            if (strcmp(argv[i], "--headless-render-bmp") == 0) {
+                return run_headless_render_cli(argc, argv);
+            }
+        }
+    }
+
+    if (getpid() != 1 && !(argc >= 2 && strcmp(argv[1], "--recovery-daemon") == 0)) {
+        printf("dijun-recovery %s: non-PID1 invocation, exiting cleanly.\n", REC_VERSION_STR);
+        return 0;
+    }
+
+    /* 2. Real Hardware PID 1 Recovery Bring-Up */
+    mount_early_filesystems();
+    (void)xring_populate_sysfs_dev_nodes("/sys", "/dev");
+    rec_logf("booting UniOHOS Recovery %s (PID=%d)", REC_VERSION_STR, (int)getpid());
+
+    rec_runtime_t *rt = (rec_runtime_t *)calloc(1U, sizeof(rec_runtime_t));
+    if (!rt) return 1;
+    rt->wdt_fd = -1;
+
+    /* Phase 1: Zero-violation topological USB + WDT + UFS + clocks/regulators/SMMU closure */
+    uint32_t p1_loaded = 0, p2_loaded = 0;
+    (void)xring_load_recovery_module_list("/lib/modules", "modules.order.recovery.phase1",
+                                          "/proc/bootconfig", &rt->wdt_fd, &p1_loaded);
+    (void)xring_populate_sysfs_dev_nodes("/sys", "/dev");
+    xring_pet_watchdog(&rt->wdt_fd, "/dev");
+    rec_logf("phase1 core kmod closure loaded (%u modules: USB+WDT+UFS)", p1_loaded);
+
+    int linked_parts = 0;
+    for (int i = 0; i < 60; ++i) {
+        xring_pet_watchdog(&rt->wdt_fd, "/dev");
+        linked_parts = rec_populate_block_by_name("/sys/class/block", "/dev", "/dev/block/by-name");
+        if (linked_parts > 0 &&
+            access("/dev/block/by-name/misc", R_OK) == 0 &&
+            access("/dev/block/by-name/userdata", R_OK) == 0) {
+            break;
+        }
+        struct timespec ts = { 0, 50 * 1000 * 1000L };
+        nanosleep(&ts, NULL);
+    }
+    rec_logf("populated %d /dev/block/by-name partition links", linked_parts);
+
+    char stage1_mode[192] = {0};
+    {
+        int mfd = open("/run/dijun_recovery_mode", O_RDONLY | O_CLOEXEC);
+        if (mfd >= 0) {
+            ssize_t r = read(mfd, stage1_mode, sizeof(stage1_mode) - 1U);
+            close(mfd);
+            if (r > 0) {
+                stage1_mode[r] = '\0';
+                char *nl = strpbrk(stage1_mode, "\r\n");
+                if (nl) *nl = '\0';
+            }
+        }
+    }
+
+    rec_bcb_msg_t bcb;
+    rec_bcb_parsed_t bcb_parsed;
+    memset(&bcb_parsed, 0, sizeof(bcb_parsed));
+    if (rec_bcb_read("/dev/block/by-name/misc", &bcb) == 0) {
+        (void)rec_bcb_parse(&bcb, &bcb_parsed);
+    }
+
+    djbc_block_t djbc_cmd;
+    int have_djbc = (djbc_consume_oneshot("/dev/block/by-name/misc", &djbc_cmd) == 1);
+
+    int auto_wipe = (strcmp(stage1_mode, "wipe_data") == 0) ||
+                    (bcb_parsed.action == REC_BCB_ACTION_WIPE_DATA) ||
+                    (have_djbc && djbc_cmd.target_mode == DJBC_MODE_WIPE_DATA);
+
+    (void)unlink(XRING_PIN_UNLOCK_STAMP);
+    if (!auto_wipe) {
+        probe_userdata_boot_configs_ro(rt);
+    } else {
+        rt->data_mounted = 0;
+        (void)rec_pin_load_state(NULL, &rt->pin);
+    }
+
+    /* t=0s Zero-Wait USB Rescue Console + Full OpenHarmony hdcd (`12d1:5000` ACM+HDC)
+     * BEFORE Phase 2 DRM/Touch/Audio/Charging drivers so serial & hdc are ALWAYS alive! */
+    xring_usb_ctrl_init(&rt->usb, "/config", "/sys", "/dev", REC_RUNTIME_PIN_CACHE);
+    int u_rc = xring_usb_start_rescue_acm(&rt->usb, 1);
+    rec_logf("t=0s USB rescue console started (rc=%d, composite_hdc=%d, hdcd_pid=%d, pin_cfg=%d)",
+             u_rc, rt->usb.composite_hdc_active, (int)rt->usb.hdcd_pid, rt->pin.configured);
+
+    /* Phase 2: Display DRM + Touch + CS40L26A Haptics + Safe Battery/Charging telemetry */
+    (void)xring_load_recovery_module_list("/lib/modules", "modules.order.recovery.phase2",
+                                          "/proc/bootconfig", &rt->wdt_fd, &p2_loaded);
+    (void)xring_populate_sysfs_dev_nodes("/sys", "/dev");
+    xring_pet_watchdog(&rt->wdt_fd, "/dev");
+    rec_logf("phase2 peripheral kmod closure loaded (%u modules, total=%u)",
+             p2_loaded, p1_loaded + p2_loaded);
+
+    if (auto_wipe) {
+        rec_logf("executing automatic BCB --user_wipe_data zero-compress F2FS v2 format");
+        char wstatus[224] = {0};
+        unmount_userdata_safe(rt);
+        int wrc = rec_storage_format_userdata_f2fs_v2("/dev/block/by-name/userdata",
+                                                      REC_DATA_MNT_DIR, NULL, NULL,
+                                                      1, wstatus, sizeof(wstatus));
+        rec_logf("auto_wipe result rc=%d: %s", wrc, wstatus);
+        if (wrc == 0) {
+            (void)rec_bcb_clear("/dev/block/by-name/misc");
+            xring_usb_ctrl_shutdown(&rt->usb);
+            sync();
+            xring_reboot_system();
+        }
+    }
+
+    /* Bring up `1440x3200 @ 120fps` KMS Display + 240Hz Touch/DT2W + CS40L26A Haptics + OLED UI */
+    uint64_t boot_now = monotonic_ms();
+    int drm_rc = xring_drm_init(&rt->drm, 0, "/sys/class/backlight/panel0-backlight", boot_now);
+    rec_logf("drm_init rc=%d headless=%d fd=%d conn=%u crtc=%u(idx=%u) plane=%u mode=%s@%u "
+             "commits_ok=%u fail=%u last_errno=%d fail_stage=%d fail_errno=%d bri=%u",
+             drm_rc, rt->drm.headless_mode, rt->drm.drm_fd, rt->drm.conn_id,
+             rt->drm.crtc_id, rt->drm.crtc_index, rt->drm.primary_plane_id,
+             rt->drm.chosen_mode_name, rt->drm.chosen_vrefresh,
+             rt->drm.commit_ok_count, rt->drm.commit_fail_count,
+             rt->drm.last_commit_errno, rt->drm.init_fail_stage, rt->drm.init_fail_errno,
+             rt->drm.current_brightness);
+    (void)xring_drm_poll_als_auto_brightness(
+        &rt->drm, "/sys",
+        rt->data_mounted ? REC_DIJUN_VENDOR_DIR : REC_RUNTIME_CFG_CACHE);
+    xring_input_init(&rt->input, "/dev/input", 1);
+    (void)xring_touch_arm_dt2w_wakeup(&rt->input, "/sys", "/dev/xiaomi-touch");
+
+    (void)rec_ui_init(&rt->ui, REC_DEFAULT_TTF_PATH, REC_THEME_OLED_DARK,
+                      &rt->pin, ui_present_bridge, ui_haptic_bridge, rt);
+    (void)rec_wifi_init(&rt->wifi, /*headless_sim=*/0);
+    rec_wifi_set_pin_allowed(&rt->wifi, (!rt->pin.configured || rt->pin.unlocked) ? 1 : 0);
+    rt->ui.screen_guard.last_activity_ms = boot_now;
+    rt->ui.fm_enforce_mounts = 1;
+    rec_ui_set_als_available(&rt->ui, rt->drm.als_valid);
+    if (!rt->drm.als_valid) {
+        xring_drm_set_auto_brightness(&rt->drm, 0);
+    }
+    sync_telemetry_to_ui(rt);
+    refresh_mount_table_to_ui(rt);
+
+    /* Play 120fps homologous `uniohos_scene` OLED entrance animation on normal interactive entry */
+    int direct_fastbootd = (strcmp(stage1_mode, "fastbootd") == 0 ||
+                            bcb_parsed.action == REC_BCB_ACTION_FASTBOOTD ||
+                            (have_djbc && djbc_cmd.target_mode == DJBC_MODE_FASTBOOTD));
+    if (!direct_fastbootd) {
+        run_intro_animation_120fps(rt);
+        rec_logf("intro_anim done flips=%u commits_ok=%u commits_fail=%u last_errno=%d bri=%u",
+                 rt->drm.flip_count, rt->drm.commit_ok_count, rt->drm.commit_fail_count,
+                 rt->drm.last_commit_errno, rt->drm.current_brightness);
+    }
+
+    if (direct_fastbootd) {
+        (void)rec_bcb_clear("/dev/block/by-name/misc");
+        (void)activate_fastbootd_mode(rt);
+    } else if (!rt->ui.pin_gate_locked && strncmp(stage1_mode, "auto_ota:", 9) == 0) {
+        rec_ui_select_flash_file(&rt->ui, stage1_mode + 9, "auto_ota.sota", 0ULL, 1);
+        rt->ui.pending_task_kind = REC_TASK_FLASH_ZIP;
+        execute_confirmed_task(rt);
+    } else if (!rt->ui.pin_gate_locked && bcb_parsed.action == REC_BCB_ACTION_UPDATE_PKG && bcb_parsed.update_pkg_path[0]) {
+        rec_ui_select_flash_file(&rt->ui, bcb_parsed.update_pkg_path, "update_pkg", 0ULL, 1);
+        rt->ui.pending_task_kind = REC_TASK_FLASH_ZIP;
+        execute_confirmed_task(rt);
+    } else if (!rt->ui.pin_gate_locked && have_djbc && djbc_cmd.target_mode == DJBC_MODE_AUTO_OTA && djbc_cmd.ota_pkg_path[0]) {
+        rec_ui_select_flash_file(&rt->ui, djbc_cmd.ota_pkg_path, "djbc_ota.sota", 0ULL, 1);
+        rt->ui.pending_task_kind = REC_TASK_FLASH_ZIP;
+        execute_confirmed_task(rt);
+    } else if (bcb_parsed.action == REC_BCB_ACTION_RECOVERY_UI) {
+        (void)rec_bcb_clear("/dev/block/by-name/misc");
+    }
+
+    /* 120fps (`8ms`) Main Event Loop */
+    uint64_t last_tick_ms = monotonic_ms();
+    uint64_t last_wdt_ms  = last_tick_ms;
+    uint64_t last_tel_ms  = last_tick_ms;
+    uint64_t last_als_ms  = last_tick_ms;
+
+    for (;;) {
+        uint64_t now = monotonic_ms();
+        uint32_t dt = (now > last_tick_ms) ? (uint32_t)(now - last_tick_ms) : 8U;
+        last_tick_ms = now;
+
+        if (now - last_wdt_ms >= 500ULL) {
+            xring_pet_watchdog(&rt->wdt_fd, "/dev");
+            last_wdt_ms = now;
+        }
+
+        if (now - last_als_ms >= 250ULL) {
+            if (rt->ui.auto_brightness && rt->ui.screen_guard.state != REC_SCR_BLANKED_LOCKED) {
+                if (xring_drm_poll_als_auto_brightness(
+                        &rt->drm, "/sys",
+                        rt->data_mounted ? REC_DIJUN_VENDOR_DIR : REC_RUNTIME_CFG_CACHE) >= 0) {
+                    rt->ui.brightness_pct = rt->drm.brightness_pct;
+                }
+            }
+            last_als_ms = now;
+        }
+
+        if (now - last_tel_ms >= 1000ULL) {
+            if (rt->pin.configured && rt->pin.unlocked) {
+                xring_usb_mark_pin_unlocked();
+            }
+            rec_wifi_set_pin_allowed(&rt->wifi, (!rt->pin.configured || rt->pin.unlocked) ? 1 : 0);
+            sync_telemetry_to_ui(rt);
+            last_tel_ms = now;
+        }
+
+        rec_wifi_snapshot_t wsnap;
+        if (rec_wifi_poll_snapshot(&rt->wifi, &wsnap)) {
+            rec_ui_update_wifi(&rt->ui, &wsnap);
+        }
+
+        /* Poll evdev touch & physical keys and route through `rec_screen_guard` */
+        rt->ui.screen_guard.edge_back_enabled =
+            (rt->ui.current_view != REC_VIEW_HOME &&
+             !rt->ui.pin_gate_locked &&
+             !rt->ui.task_running) ? 1 : 0;
+        int had_hw = xring_input_poll_hw(&rt->input);
+        int32_t lv_x = rt->input.touch_x;
+        int32_t lv_y = rt->input.touch_y;
+        int lv_pressed = 0;
+
+        rec_guard_event_t gev = rec_screen_guard_feed_touch(
+            &rt->ui.screen_guard, rt->input.touch_x, rt->input.touch_y,
+            rt->input.touch_pressed, now, &lv_x, &lv_y, &lv_pressed);
+
+        for (uint32_t k = 0; k < rt->input.key_count; ++k) {
+            int pass_key = 0;
+            rec_guard_event_t kev = rec_screen_guard_feed_key(
+                &rt->ui.screen_guard, rt->input.key_queue[k].code,
+                rt->input.key_queue[k].pressed, now, &pass_key);
+            if (kev != REC_GUARD_EV_NONE) gev = kev;
+            if (pass_key && rt->input.key_queue[k].pressed) {
+                if (rt->input.key_queue[k].code == XRING_KEY_VOLUMEUP) rec_ui_focus_step(&rt->ui, -1);
+                else if (rt->input.key_queue[k].code == XRING_KEY_VOLUMEDOWN) rec_ui_focus_step(&rt->ui, +1);
+                else if (rt->input.key_queue[k].code == XRING_KEY_POWER) rec_ui_activate_focused(&rt->ui);
+            }
+        }
+        rt->input.key_count = 0U;
+        rt->input.pending_key_delta = 0;
+        rt->input.pending_key_confirm = 0;
+
+        if (gev == REC_GUARD_EV_NONE) {
+            gev = rec_screen_guard_tick(&rt->ui.screen_guard, now);
+        }
+
+        if (gev == REC_GUARD_EV_BLANKED) {
+            /* Pure `#000000` + `BRI=0` + haptics muted + DT2W armed */
+            xring_haptics_set_blanked(&rt->input.haptics, 1);
+            (void)xring_drm_set_blanked(&rt->drm, 1);
+            (void)xring_touch_arm_dt2w_wakeup(&rt->input, "/sys", "/dev/xiaomi-touch");
+        } else if (gev == REC_GUARD_EV_WOKE_LOCKED) {
+            xring_haptics_set_blanked(&rt->input.haptics, 0);
+            rec_ui_sync_lock_overlay(&rt->ui);
+            rec_ui_force_full_redraw(&rt->ui);
+            (void)xring_drm_set_blanked(&rt->drm, 0);
+            rec_ui_tick(&rt->ui, 8U);
+            xring_haptics_play_preset(&rt->input, XRING_HAP_TAP_CRISP);
+        } else if (gev == REC_GUARD_EV_SLIDE_PROGRESS) {
+            rec_ui_sync_lock_overlay(&rt->ui);
+        } else if (gev == REC_GUARD_EV_UNLOCKED) {
+            xring_haptics_set_blanked(&rt->input.haptics, 0);
+            (void)xring_drm_set_blanked(&rt->drm, 0);
+            rec_ui_sync_lock_overlay(&rt->ui);
+            rec_ui_force_full_redraw(&rt->ui);
+            if (rt->pin.configured) {
+                (void)unlink(XRING_PIN_UNLOCK_STAMP);
+                rec_ui_enforce_pin_gate(&rt->ui, rt->ui.current_view);
+                sync_telemetry_to_ui(rt);
+            }
+            rec_ui_tick(&rt->ui, 8U);
+            xring_haptics_play_preset(&rt->input, XRING_HAP_UNLOCK_SUCCESS);
+        } else if (gev == REC_GUARD_EV_EDGE_PROGRESS) {
+            rec_ui_sync_edge_back_overlay(&rt->ui);
+            if (rt->ui.screen_guard.edge_ready_tick_pending) {
+                rt->ui.screen_guard.edge_ready_tick_pending = 0;
+                xring_haptics_play_preset(&rt->input, XRING_HAP_TAP_CRISP);
+            }
+        } else if (gev == REC_GUARD_EV_EDGE_BACK) {
+            rec_ui_sync_edge_back_overlay(&rt->ui);
+            rec_ui_trigger_back(&rt->ui);
+        } else if (had_hw && rt->ui.screen_guard.state == REC_SCR_ACTIVE_UNLOCKED) {
+            (void)xring_drm_notify_user_activity(&rt->drm, now);
+        }
+
+        rec_ui_set_pointer(&rt->ui, lv_x, lv_y, lv_pressed);
+
+        /* Step active USB protocol (`Fastbootd` or `HDC Sideload`) */
+        if (rt->usb.mode == XRING_USB_MODE_FASTBOOT_FFS && rt->fastbootd_inited) {
+            if (xring_usb_step_fastboot_ffs(&rt->usb, &rt->fastbootd)) {
+                rt->ui.screen_guard.last_activity_ms = now;
+                uint64_t mib = (uint64_t)(rt->fastbootd.dl_cap / (1024ULL * 1024ULL));
+                rec_ui_update_fastbootd_info(&rt->ui, mib, rt->fastbootd.flash_ok_count,
+                                             rt->usb.last_fb_summary);
+                if (rt->fastbootd.request_exit_mode == FB_EXIT_REBOOT_SYSTEM) {
+                    handle_ui_action(rt, REC_ACT_REBOOT_SYSTEM);
+                } else if (rt->fastbootd.request_exit_mode == FB_EXIT_REBOOT_BOOTLOADER) {
+                    handle_ui_action(rt, REC_ACT_REBOOT_BOOTLOADER);
+                } else if (rt->fastbootd.request_exit_mode == FB_EXIT_REBOOT_FASTBOOTD) {
+                    rec_logf("action: fastbootd reboot-fastboot via reliable one-shot DJBC");
+                    unmount_all_recovery_mounts(rt);
+                    (void)rec_bcb_clear("/dev/block/by-name/misc");
+                    (void)djbc_write_oneshot("/dev/block/by-name/misc", DJBC_MODE_FASTBOOTD,
+                                             NULL, (uint32_t)monotonic_ms(), NULL, 0U);
+                    xring_usb_ctrl_shutdown(&rt->usb);
+                    (void)xring_drm_force_bri0(&rt->drm);
+                    xring_reboot_system();
+                } else if (rt->fastbootd.request_exit_mode == FB_EXIT_REBOOT_RECOVERY) {
+                    rt->fastbootd.request_exit_mode = FB_EXIT_NONE;
+                    handle_ui_action(rt, REC_ACT_EXIT_FASTBOOTD);
+                }
+            }
+        } else if (rt->usb.mode == XRING_USB_MODE_HDC_SIDELOAD) {
+            if (xring_usb_step_hdc_sideload(&rt->usb, &rt->hdc_sl) > 0) {
+                rt->ui.screen_guard.last_activity_ms = now;
+                if (rt->hdc_sl.state == REC_HDC_STREAMING || rt->hdc_sl.state == REC_HDC_CONNECTED) {
+                    uint32_t spct = (rt->hdc_sl.progress_pct * 70U) / 100U;
+                    if (spct == 0U) spct = 2U;
+                    rec_ui_update_hdc_state(&rt->ui, 1, spct, "正在接收升级包", rt->hdc_sl.log_buf);
+                } else if (rt->hdc_sl.state == REC_HDC_COMPLETED) {
+                    rec_ui_update_hdc_state(&rt->ui, 1, 78U, "正在校验", rt->hdc_sl.log_buf);
+                    rec_ui_tick(&rt->ui, 8U);
+                    ensure_logical_mapper_ready(rt);
+                    char ist[224] = {0};
+                    int irc = rec_storage_install_zip_package(
+                        REC_HDC_STAGE_PKG, REC_DEFAULT_PUB_DER,
+                        rt->ui.hdc_verify_enabled, "/dev/block/by-name",
+                        "/tmp/rec_zip_stage", ist, sizeof(ist));
+                    rec_hdc_sideload_append_log(&rt->hdc_sl, ist);
+                    rec_screen_guard_set_task_inhibit(&rt->ui.screen_guard, 0, monotonic_ms());
+                    if (irc == 0) {
+                        (void)rec_bcb_clear("/dev/block/by-name/misc");
+                        rec_ui_update_hdc_state(&rt->ui, 2, 100U, "更新完成", rt->hdc_sl.log_buf);
+                    } else {
+                        rec_ui_update_hdc_state(&rt->ui, 0, 0U, ist, rt->hdc_sl.log_buf);
+                    }
+                    rt->hdc_sl.state = REC_HDC_IDLE;
+                }
+            }
+        }
+
+        rec_ui_tick(&rt->ui, dt);
+
+        rec_ui_action_t act = rec_ui_pop_action(&rt->ui);
+        if (act != REC_ACT_NONE) {
+            handle_ui_action(rt, act);
+        }
+
+        struct timespec sleep_ts = { 0, 8 * 1000 * 1000L }; /* 120fps ~8ms cadence */
+        nanosleep(&sleep_ts, NULL);
+    }
+}

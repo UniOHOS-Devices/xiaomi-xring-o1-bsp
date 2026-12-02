@@ -35,6 +35,7 @@
 | [`common/audio-bt-dac/`](common/audio-bt-dac/) | 双 CS35L43 扬声器 DSP、LHDC V5/LDAC/LC3 蓝牙卸载、USB DAC 以及收拢至此的玄戒 Sidecar 音频服务端（`sidecar-audio-bridge/`）。 |
 | [`common/security-fingerprint/`](common/security-fingerprint/) | 超声波指纹硬件 `Fail-Closed` VDI 与双段式自动 `SELinux Enforcing=1` 守卫（`neverallow == 0`、免格机 `el1/bundle` 扩展属性自愈；通用 `hap-signer` 位于 [`UniOHOS/core`](https://github.com/UniOHOS/core)）。 |
 | [`common/perf-standby/`](common/perf-standby/) | 事件驱动 `perf_daemon`（低功耗深睡与 `l3_devfreq` 探测）与硅片压测套件（`fs-tools` 位于 [`UniOHOS/builder`](https://github.com/UniOHOS/builder)；GPL 自定义 `.ko` 与内核模块调优脚本位于 [`xiaomi-xring-o1-kernel`](https://github.com/UniOHOS-Devices/xiaomi-xring-o1-kernel)）。 |
+| [`common/recovery-platform/`](common/recovery-platform/) | 玄戒 O1 恢复模式硬件适配层（`1440x3200@120Hz` DRM、`CS40L26A` 触觉、USB 救援与 `Fastbootd`、Stage-1 路由），对接 [`UniOHOS/recovery`](https://github.com/UniOHOS/recovery)。 |
 
 ### 2. `profiles/` — 同芯片多机型板级差异配置（无需切 Git 分支）
 

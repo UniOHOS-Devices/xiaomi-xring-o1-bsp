@@ -1,0 +1,123 @@
+/* SPDX-License-Identifier: Apache-2.0
+ * xring_platform.h - Xiaomi 15S Pro (`dijun` / XRING O1) Platform Adaptation Layer:
+ *   1. `/sys/class/block/<dev>/uevent` `PARTNAME` Block Linker & Non-devtmpfs `/dev` Populator
+ *   2. Bounded-Timeout Topological Kernel Module Loader & On-Demand OTG Mount
+ *   3. Read-Only Slot (`_b`/`_a`) + `/sys/class/xm_power` & `thermal_zone6` Telemetry
+ *   4. Watchdog Petter & Safe Reboot / Bootloader / True Power-Off Primitives
+ *
+ * Hardware Safety Iron Law:
+ *   ZERO physical GPT sector writes (`sda..sdg` LBA 0..33 or backup GPT) anywhere!
+ */
+#ifndef XRING_O1_PLATFORM_H
+#define XRING_O1_PLATFORM_H
+
+#include <stddef.h>
+#include <stdint.h>
+
+typedef struct {
+    int battery_valid;
+    int battery_pct;         /* 0..100 */
+    int voltage_mv;          /* mV */
+    int current_ma;          /* mA */
+    int power_mw;            /* mW */
+    int batt_temp_deci_c;    /* 0.1 deg C */
+    int soc_temp_deci_c;     /* 0.1 deg C from thermal_zone6 */
+    char active_slot[8];     /* "B" or "A" (pure read-only) */
+    int bootlu_sel;          /* optional read-only UFS boot LUN (-1 if absent) */
+} xring_telemetry_raw_t;
+
+/* Enable stub file creation when running unprivileged host unit tests (mknod EPERM) */
+void xring_set_unprivileged_test_mode(int enable);
+
+/* Traverse `/sys/class/block/<dev>/uevent`, create `/dev/<DEVNAME>` block nodes and
+ * `/dev/block/by-name/<PARTNAME> -> /dev/<DEVNAME>` symlinks. Returns count >= 0. */
+int rec_populate_block_by_name(const char *sys_class_block,
+                               const char *dev_dir,
+                               const char *by_name_dir);
+
+/* Populate `/dev` tmpfs on kernels with `# CONFIG_DEVTMPFS is not set`:
+ * core char nodes + `/dev/dri/cardN` (226:minor) + `/dev/input/eventN` (13:minor) +
+ * `/dev/watchdog*` + `/dev/mapper/control` + `/dev/fuse` + `/dev/ttyGS0`. */
+int xring_populate_sysfs_dev_nodes(const char *sys_root, const char *dev_dir);
+
+/* Parse `/proc/bootconfig` text into exact `hwid.ko` parameters:
+ * `hwid_value=0x... project=0x... hwversion=... project_name=...` */
+int xring_parse_hwid_bootconfig(const char *bootconfig_text,
+                                char *out_params, size_t out_cap);
+
+/* Load 15-module UFS + Watchdog PM Guard closure for `stage1-init` v22 */
+int xring_load_stage1_ufs_wdt_modules(const char *mod_root,
+                                      const char *bootconfig_path,
+                                      uint32_t *out_loaded);
+
+/* Load a named topological module order file (e.g. modules.order.recovery.phase1 or phase2)
+ * while petting hardware WDT as soon as dw_wdt loads and periodically across the loop. */
+int xring_load_recovery_module_list(const char *mod_root,
+                                    const char *order_filename,
+                                    const char *bootconfig_path,
+                                    int *io_wdt_fd,
+                                    uint32_t *out_loaded);
+
+/* Load full self-contained UniOHOS Recovery closure (UFS, WDT, DRM, 240Hz Touch,
+ * CS40L26A Haptics, DWC3 USB, Safe Charging/Gauge; NEVER loads kmod_protect or xhci!) */
+int xring_load_recovery_early_modules(const char *mod_root,
+                                      const char *bootconfig_path,
+                                      uint32_t *out_loaded);
+
+/* On-demand Type-C OTG USB flash drive loader & exFAT/vFAT mounter */
+int xring_otg_enable_and_mount(const char *deferred_xhci_ko,
+                               const char *sys_class_block,
+                               const char *dev_dir,
+                               const char *otg_mnt_dir,
+                               char *out_mounted_dev, size_t dev_cap);
+
+int xring_otg_unmount_and_restore_peripheral(const char *otg_mnt_dir);
+
+/* Read-only battery, wattage, thermal_zone6, and `_a`/`_b` slot status */
+int xring_poll_telemetry_readonly(const char *sys_root,
+                                  const char *cmdline_path,
+                                  const char *bootconfig_path,
+                                  xring_telemetry_raw_t *out);
+
+/* Pet `/dev/watchdog0` / `/dev/watchdog` so hardware WDT never resets idle UI */
+void xring_pet_watchdog(int *io_wdt_fd, const char *dev_dir);
+
+/* Safe system power transitions (caller sets BRI=0 before calling) */
+void xring_reboot_system(void);
+void xring_reboot_bootloader(void);
+void xring_reboot_recovery(void);
+void xring_power_off(void);
+
+typedef enum {
+    XRING_PWR_CMD_NONE              = 0,
+    XRING_PWR_CMD_REBOOT_SYSTEM     = 1,
+    XRING_PWR_CMD_REBOOT_BOOTLOADER = 2,
+    XRING_PWR_CMD_REBOOT_RECOVERY   = 3,
+    XRING_PWR_CMD_REBOOT_FASTBOOTD  = 4,
+    XRING_PWR_CMD_POWEROFF          = 5
+} xring_pwr_cmd_t;
+
+/* Parse multi-call `/bin/reboot`, `/bin/poweroff`, or `--reboot*` / `--poweroff` CLI args */
+int xring_parse_multicall_power_args(int argc, char **argv,
+                                     xring_pwr_cmd_t *out_cmd,
+                                     const char **out_dry_run_root);
+
+/* Execute safe unmount + sync + BCB update (preserving 0x0800 BCAB) + BRI=0 + UDC unbind + reboot */
+int xring_execute_multicall_power(xring_pwr_cmd_t cmd,
+                                  const char *dry_run_root);
+
+typedef int (*xring_mount_fn_t)(const char *src, const char *target,
+                                const char *fstype, unsigned long flags,
+                                const void *data, void *user_ctx);
+typedef int (*xring_umount2_fn_t)(const char *target, int flags, void *user_ctx);
+
+/* Transient MS_RDONLY probe of `/data/vendor/dijun` configs followed by immediate umount2(0) */
+int xring_probe_userdata_configs_ro(const char *userdata_blk,
+                                    const char *data_mnt_dir,
+                                    const char *cache_dir,
+                                    xring_mount_fn_t mount_hook,
+                                    xring_umount2_fn_t umount_hook,
+                                    void *hook_ctx,
+                                    int *out_probed_ok);
+
+#endif

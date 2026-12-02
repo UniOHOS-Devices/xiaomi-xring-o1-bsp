@@ -35,6 +35,7 @@
 | [`common/audio-bt-dac/`](common/audio-bt-dac/) | Dual-CS35L43 speaker DSP, LHDC V5/LDAC/LC3 BT offload, USB DAC, and XRING O1 `sidecar-audio-bridge/` (`xr_audio_backend.c` & related helpers). |
 | [`common/security-fingerprint/`](common/security-fingerprint/) | Goodix ultrasonic fingerprint `Fail-Closed` VDI and two-stage `enforcing-boot-guard` (`neverallow == 0`, zero-wipe `el1/bundle` xattr repair; generic `hap-signer` lives exclusively in [`UniOHOS/core`](https://github.com/UniOHOS/core)). |
 | [`common/perf-standby/`](common/perf-standby/) | Event-driven `perf_daemon` (`0.728%` 6-daemon standby CPU, `l3_devfreq` hot-probe) and 5-domain silicon `bench-suite` (`fs-tools` lives in [`UniOHOS/builder`](https://github.com/UniOHOS/builder); GPL `kmod/` and kernel module hotload/tuning scripts live in [`xiaomi-xring-o1-kernel`](https://github.com/UniOHOS-Devices/xiaomi-xring-o1-kernel)). |
+| [`common/recovery-platform/`](common/recovery-platform/) | XRING O1 hardware adaptation (`1440x3200@120Hz` DRM, `CS40L26A` haptics, USB FunctionFS rescue/Fastbootd, Stage-1 router) for [`UniOHOS/recovery`](https://github.com/UniOHOS/recovery). |
 
 ### 2. `profiles/` — Multi-Device Board Overlays on Shared `XRING O1`
 
