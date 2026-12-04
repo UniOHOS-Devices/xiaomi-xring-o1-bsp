@@ -2,7 +2,7 @@
  * dijun_nfc_bridge.c - Bionic Sidecar NXP SN220U Exclusive Hardware Owner
  * (/vendor/bin/dijun_nfc_bridge)
  *
- * Wave 4.9B Hardware Single-Channel & Screen-Off CE Closure:
+ * Hardware Single-Channel & Screen-Off CE Closure:
  *   1. BUG-NFC-3A: Sole persistent owner of /dev/nxp-nci across client reconnects
  *      and concurrent eSE power proxy calls (DIJUN_NFC_MSG_ESE_POWER_CTL).
  *      If kernel nfc_dev_flush() causes read() == 0 while running, treats it as a

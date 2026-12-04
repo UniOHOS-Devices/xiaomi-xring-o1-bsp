@@ -4,7 +4,7 @@
  *   - OHOS musl Sensor VDI plugin (/vendor/lib64/libhdi_sensor_impl.z.so in sensor_host)
  *   - Bionic [vendor] sidecar bridge (/vendor/bin/dijun_sensor_bridge -> xr_sensor_hal.so / sim)
  *
- * Wave 3.3 (2026-11-20):
+ * (2026-11-20):
  *   - Fixed ID 260/261 collision: PEDOMETER_DETECTION=265, PEDOMETER=266,
  *     MAGNETIC_FIELD_UNCALIBRATED=261, AMBIENT_TEMPERATURE=260 (verified against
  *     .115 libsensor_service.z.so:0x1ecc8..0x1f024).

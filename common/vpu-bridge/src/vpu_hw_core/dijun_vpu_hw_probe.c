@@ -3,7 +3,7 @@
  * dijun_vpu_hw_probe.c - VCMD 56B/24B Probe, Dynamic Hardware Fuse Discovery,
  *                        Thread-Local DmabufInit(1), & Session Lifecycle
  *
- * Task: W44-VPU-V2-IMPL (100% pure offline NO_LOCK)
+ * Task: W44-VPU-V2-IMPL (offline build)
  * Zero socket/IPC symbols; zero abort/assert/exit/fchmod/chmod/emutls.
  * ============================================================================ */
 

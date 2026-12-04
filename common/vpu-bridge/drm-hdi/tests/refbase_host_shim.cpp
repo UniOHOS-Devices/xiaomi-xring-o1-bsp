@@ -1,5 +1,5 @@
 /* SPDX-License-Identifier: Apache-2.0
- * refbase_host_shim.cpp - Clean-room Host OHOS::RefBase / RefCounter / WeakRefCounter
+ * refbase_host_shim.cpp - Independent Host OHOS::RefBase / RefCounter / WeakRefCounter
  * implementation matching refbase.h for Normal + ASan+UBSan+LSan + TSan host verification.
  */
 #include "refbase.h"

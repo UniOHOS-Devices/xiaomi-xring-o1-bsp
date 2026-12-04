@@ -232,7 +232,7 @@ static void pick_pixel_shift_locked(smart_aod_ctx_t *ctx)
 
 static void enforce_hw_blank_locked(smart_aod_ctx_t *ctx, bool force_hw, uint16_t ipc_cmd)
 {
-    /* Wave 4.9B AOD-BUG-04: NEVER write panel0-backlight or doze_brightness directly!
+    /* AOD-BUG-04: NEVER write panel0-backlight or doze_brightness directly!
      * Converge all hardware panel/backlight transitions through composer_vdi aod_ipc.sock. */
     if (force_hw || !ctx->hw_blank_applied ||
         ctx->last_written_doze != 0U || ctx->last_written_bri != 0U) {

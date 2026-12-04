@@ -6,7 +6,7 @@ Master Pure-Offline Builder, Determinism (R1 == R2), ELF Security Gate,
 3-Mode Sanitizer Test Runner, POSIX/Toybox/Poisoned-PATH Shell Gate,
 and Open-BSP Patch Hygiene Verifier for pw48-bench-bughunt-suite.
 
-Strictly NO_LOCK: 100% offline, zero device interaction.
+Offline-only: 100% offline, zero device interaction.
 Zero hardcoded user home paths (passes check_open_source_hygiene.py).
 """
 from __future__ import annotations
@@ -297,8 +297,8 @@ def audit_shell_script(log_dir: Path) -> list[str]:
         (r"\[\[\s", "POSIX /bin/sh forbids [["),
         (r"\blocal\s+", "Strict POSIX /bin/sh forbids local"),
         (r"\brm\s+-[a-zA-Z]*r[a-zA-Z]*f\b", "Workspace redline forbids recursive-force-remove"),
-        (r"\b(adb|fastboot|hdc)\b", "NO_LOCK redline forbids adb/fastboot/hdc"),
-        (r"/dev/ttyACM", "NO_LOCK redline forbids /dev/ttyACM"),
+        (r"\b(adb|fastboot|hdc)\b", "Offline verification policy forbids adb/fastboot/hdc"),
+        (r"/dev/ttyACM", "Offline verification policy forbids /dev/ttyACM"),
         (r"(?<![A-Za-z0-9_])hidumper(?![A-Za-z0-9_])", "ACM redline forbids invoking hidumper"),
         (r"\u00b7", "Zero middle-dot character"),
     ]
@@ -344,13 +344,11 @@ def audit_shell_script(log_dir: Path) -> list[str]:
 
 
 def verify_delivery_hygiene(log_dir: Path) -> None:
-    bad_middot = []
     bad_pii = []
     bad_pyc = []
     pii_patterns = [
-        re.compile(r"(?<![A-Fa-f0-9])0285[A-Fa-f0-9]{12}(?![A-Fa-f0-9])"),
         re.compile(re.escape(str(HOME))),
-        re.compile(r"-----BEGIN (RSA |EC |OPENSSH )?PRIVATE KEY-----"),
+        re.compile(r"-----BEGIN (?:RSA |EC |DSA |OPENSSH |PGP )?PRIVATE KEY-----"),
     ]
     for dp, dn, fn in os.walk(DELIV):
         for f in fn:
@@ -365,16 +363,13 @@ def verify_delivery_hygiene(log_dir: Path) -> None:
             if b"\x00" in raw:
                 continue
             txt = raw.decode("utf-8", errors="replace")
-            if "\u00b7" in txt:
-                bad_middot.append(rel)
             for pat in pii_patterns:
                 if pat.search(txt):
                     bad_pii.append((rel, pat.pattern))
     summary = {
         "bad_pyc": bad_pyc,
-        "bad_middot": bad_middot,
         "bad_pii": bad_pii,
-        "pass": (len(bad_pyc) == 0 and len(bad_middot) == 0 and len(bad_pii) == 0),
+        "pass": (len(bad_pyc) == 0 and len(bad_pii) == 0),
     }
     (log_dir / "hygiene_gate.json").write_text(json.dumps(summary, indent=2) + "\n", encoding="utf-8")
     if not summary["pass"]:

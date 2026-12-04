@@ -1,6 +1,6 @@
 /* SPDX-License-Identifier: Apache-2.0
  * test_postw48_typec_router.c - 3-mode (Normal / ASan+UBSan+LSan / TSan) test suite for
- * Post-Wave 4.8 Type-C Audio Router:
+ * Type-C Audio Router:
  *   - 15ms pre-route mute anti-pop handshake before route switch across 20 plug/unplug cycles
  *   - CTIA vs OMTP adaptive pole standard detection on fsa4480/hl5281
  *   - 3-button inline remote keymap (Play/Pause, Vol+, Vol-, VoiceAssist)

@@ -1,4 +1,4 @@
-# Post-Wave 4.8 Default Cold-Boot SELinux Enforcing Configuration
+# Default Cold-Boot SELinux Enforcing Configuration
 # Target path on device: /data/vendor/dijun/enforcing_boot.conf
 enforcing_default=1
 boot_guard_timeout_sec=90

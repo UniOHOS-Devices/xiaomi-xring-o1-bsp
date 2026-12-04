@@ -1,4 +1,4 @@
-# dijun CS40L26A 6-Preset + 4-Knob Haptics Lab Runtime Profile (Post-Wave 4.8 Track 7)
+# dijun CS40L26A 6-Preset + 4-Knob Haptics Lab Runtime Profile (Track 7)
 # Device runtime path: /data/vendor/dijun/haptics_profile.conf (0644, inode-preserving writes)
 # DijunControl Topic 10 overlay: /data/vendor/dijun/haptics_cs40l26.conf (auto-merged by mtime)
 # Reload semantics: zero polling threads; 250 ms rate-limited stat(st_mtim) on playback

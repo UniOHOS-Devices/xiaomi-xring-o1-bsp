@@ -52,7 +52,7 @@ extern "C" {
 #define DIJUN_LTPO_PHASEB_STATE_PATH "/data/vendor/dijun/ltpo_phaseb.state"
 #define DIJUN_PERF_STATUS_PATH "/data/vendor/dijun/perf_daemon.status"
 
-/* Wave 4.7 LTPO Phase B DDIC self-refresh & 32ms hardware fuse constants */
+/* LTPO Phase B DDIC self-refresh & 32ms hardware fuse constants */
 #define DIJUN_VDI_MAX_DDIC_MODES 8
 #define DIJUN_LTPO_HSKEW_IDLE_60_TO_10HZ 0x5e0au
 #define DIJUN_LTPO_HSKEW_IDLE_60_TO_1HZ  0x5e01u
@@ -534,7 +534,7 @@ struct dijun_vdi {
 	void *vblank_gate_user;
 	uint32_t crop_sanitized_count;
 
-	/* Wave 4.7 LTPO Phase B internal DDIC self-refresh & 32ms hardware fuse state */
+	/* LTPO Phase B internal DDIC self-refresh & 32ms hardware fuse state */
 	uint32_t ddic_mode_count;
 	struct dijun_vdi_ddic_mode ddic_modes[DIJUN_VDI_MAX_DDIC_MODES];
 	int phase_b_conf_enabled;
@@ -563,7 +563,7 @@ struct dijun_vdi {
 	int hw_vsync_event_enabled;
 	int pending_backlight_restore;
 
-	/* Post-Wave 4.8 LTPO 1-120Hz content cadence lock & <2ms touch boost */
+	/* LTPO 1-120Hz content cadence lock & <2ms touch boost */
 	uint64_t ltpo_last_touch_ns;
 	uint64_t ltpo_last_video_pts_ns;
 	uint64_t ltpo_last_frame_ns;
@@ -575,7 +575,7 @@ struct dijun_vdi {
 	uint32_t ltpo_touch_boost_count;
 	int ltpo_idle_stepdown_enabled;
 
-	/* Wave 4.9B Xiaomi o2s 1Hz GRAM Hardware AOD & 512x512 SOLID_COLOR dumb pool */
+	/* Xiaomi o2s 1Hz GRAM Hardware AOD & 512x512 SOLID_COLOR dumb pool */
 	uint32_t aod_fb_id[2];
 	uint32_t aod_gem_handle[2];
 	uint32_t aod_pitch[2];
@@ -765,7 +765,7 @@ int dijun_vdi_unregister_hw_vsync_fd(int fd, uint32_t crtc_id, uint32_t event_ty
 #define DIJUN_DISP_PROP_LTPO_PHASEB_CAP 0x1004u
 #define DIJUN_DISP_PROP_LTPO_CADENCE_STATE 0x1005u
 
-/* Wave 4.7 LTPO Phase B async DDIC self-refresh & Post-W48 content cadence lock API */
+/* LTPO Phase B async DDIC self-refresh & Post-W48 content cadence lock API */
 void dijun_vdi_ltpo_read_conf(struct dijun_vdi_ltpo_conf *out);
 void dijun_vdi_ltpo_touch_boost(struct dijun_vdi *v, uint64_t now_ns);
 void dijun_vdi_ltpo_observe_video_frame(struct dijun_vdi *v, uint64_t now_ns);

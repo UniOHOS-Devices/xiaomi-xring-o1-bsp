@@ -3,7 +3,7 @@
 #define DIJUN_HALD8_COLOR_SESSION_ARBITER_H
 
 /* ============================================================================
- * dijun Post-Wave 4.8 Dual-Stack Hald8Color Camera Session Arbiter & Zero-Copy
+ * dijun Dual-Stack Hald8Color Camera Session Arbiter & Zero-Copy
  * Shared DCIM Gallery Indexer (`DijunHald8ColorSessionArbiter`)
  *
  * Pure C/C++ (-nostdlib++ safe, zero STL, zero fchmod/abort/exit):

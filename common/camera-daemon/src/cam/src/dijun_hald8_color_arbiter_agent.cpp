@@ -2,7 +2,7 @@
 /* ============================================================================
  * `/vendor/bin/dijun_hald8_color_arbiter_agent` (OHOS musl -nostdlib++ PIE)
  *
- * Companion runtime agent for Post-Wave 4.8 Dual-Stack Hald8Color Camera:
+ * Companion runtime agent for Dual-Stack Hald8Color Camera:
  *   - Bridges Android 17 container (`anco_hmos`) foreground package state
  *     (`/data/vendor/dijun/hald8_color_fg_pkg.state`) and screen backlight state
  *     to `DijunHald8ColorSessionArbiter` (<120ms ISP handover, 3s lock yield).

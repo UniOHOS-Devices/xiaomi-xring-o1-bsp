@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: Apache-2.0
-"""Generate Wave 4.9B deterministic CameraProfiles.json for Xiaomi 15S Pro (dijun / XRING O1):
+"""Generate deterministic CameraProfiles.json for Xiaomi 15S Pro (dijun / XRING O1):
 - Unconditionally enables rear true 10-bit P010 HDR Vivid (`["YUV_420_SP", "YCBCR_P010", "YCRCB_P010"]`)
   on 4K60 / 2.7K / 1080p60 / 720p60 alongside 8-bit SDR (`CAM-HDR-01`).
 - Calibrates multi-sensor SAT + ISZ zoom (`[0.6, 1, 2, 5, 10]`), 5x Portrait (`[1, 1.5, 2, 5]`),

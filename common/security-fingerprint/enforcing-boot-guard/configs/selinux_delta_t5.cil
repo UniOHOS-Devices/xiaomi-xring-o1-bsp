@@ -1,5 +1,5 @@
 ;; ============================================================================
-;; Wave 4.9B Track 5 (w49b-t5-wifi320-loc-ril) Surgical SELinux CIL Delta
+;; Track 5 (w49b-t5-wifi320-loc-ril) Surgical SELinux CIL Delta
 ;; Target consumer: w49b-t6 single-point policy.31 / developer_policy convergence
 ;; Baseline: vendor_common.v21_r3.cil (+ w49-t2/t3/t4 CIL deltas)
 ;;

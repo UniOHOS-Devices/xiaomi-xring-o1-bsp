@@ -568,7 +568,7 @@ DIJUN_STATIC_ASSERT(offsetof(HRilSmsResponse, pdu) == 0x08, "HRilSmsResponse.pdu
 DIJUN_STATIC_ASSERT(offsetof(HRilSmsResponse, errCode) == 0x10, "HRilSmsResponse.errCode must be +0x10");
 
 /* SendImsSms input: 24 bytes
- * Verified in Wave 3.5 .115 libhril_ext.z.so::HRilIms::SendImsSms(HdfSBuf*)
+ * Verified in the reference baseline .115 libhril_ext.z.so::HRilIms::SendImsSms(HdfSBuf*)
  * (0x34d68..0x350e0, 0x34f14..0x34fa8):
  *   +0x00 int32_t tech (1=3GPP, 2=3GPP2)
  *   +0x04 uint8_t retry (+ 3B pad0)

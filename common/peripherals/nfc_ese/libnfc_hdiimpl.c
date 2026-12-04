@@ -1,7 +1,7 @@
 /* SPDX-License-Identifier: Apache-2.0
  * libnfc_hdiimpl.c - OHOS NFC Vendor HAL (libnfc_hdiimpl.z.so)
  *
- * Wave 4.9B Closure:
+ * Closure:
  *   - 4096-byte page-aligned __cfi_check for ld-musl Cross-DSO CFI;
  *   - Process-wide cached sn220u chip detection (eliminates 300+ line log storm);
  *   - NXP SN220U I2C LPM standby wakeup retry (5x 2ms..8ms on EREMOTEIO/ENXIO/EIO)

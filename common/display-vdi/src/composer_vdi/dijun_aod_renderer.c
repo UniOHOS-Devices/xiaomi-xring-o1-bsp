@@ -1,7 +1,7 @@
 /*
  * SPDX-License-Identifier: Apache-2.0
  *
- * Wave 4.9B Track 1: Xiaomi o2s 1Hz GRAM Hardware AOD Pure-Black Renderer.
+ * Track 1: Xiaomi o2s 1Hz GRAM Hardware AOD Pure-Black Renderer.
  */
 #ifndef _POSIX_C_SOURCE
 #define _POSIX_C_SOURCE 200809L

@@ -2,7 +2,7 @@
 /* ============================================================================
  * npu_v2_probe.c - OHOS Musl ARM64 PIE Probe for XRING O1 NPU v2 Full Runtime
  *
- * Task: W45-NPU-FULL-IMPL (100% pure offline NO_LOCK)
+ * Task: W45-NPU-FULL-IMPL (offline build)
  * Modes:
  *   --dry-run           100% offline wire/OPP/tensor-contract & optional asset check
  *   --socket PATH       Connect to dijun_npu_bridge v2 socket (default npu.v1)

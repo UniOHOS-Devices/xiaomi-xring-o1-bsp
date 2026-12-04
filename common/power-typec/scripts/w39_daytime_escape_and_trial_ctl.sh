@@ -1,6 +1,6 @@
 #!/bin/sh
 # SPDX-License-Identifier: Apache-2.0
-# w39_daytime_escape_and_trial_ctl.sh - Wave 3.9 Daytime Operator-Present Safety Window
+# w39_daytime_escape_and_trial_ctl.sh - Daytime Operator-Present Safety Window
 # Single-Round Trial & Escape-Hatch Orchestrator (Pure POSIX sh).
 #
 # Strict compliance:

@@ -1,4 +1,4 @@
-;; Post-Wave 4.8 Track 7 (Dual Native ConsumerIR + CS40L26A 6-Preset Haptics Lab)
+;; Track 7 (Dual Native ConsumerIR + CS40L26A 6-Preset Haptics Lab)
 ;; Strict policy invariants:
 ;;   - ZERO new domains (new_domains = 0)
 ;;   - ZERO new neverallow violations on both normal (379) & developer (653) policies

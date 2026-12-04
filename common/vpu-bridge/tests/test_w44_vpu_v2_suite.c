@@ -4152,7 +4152,7 @@ static void test_r6_three_bug_regressions(const char *sock_path, const char *omx
             pd0.nSize = sizeof(pd0); pd0.nVersion = 0x01010002u; pd0.nPortIndex = 0u;
             assert(c_hevc->GetParameter(h_hevc, OMX_IndexParamPortDefinition, &pd0) == OMX_ErrorNone);
             pd0.video.nFrameWidth = 4096u;
-            pd0.video.nFrameHeight = 1712u; /* Wave 4.9B: 16 output buffers default for <=4K */
+            pd0.video.nFrameHeight = 1712u; /* 16 output buffers default for <=4K */
             assert(c_hevc->SetParameter(h_hevc, OMX_IndexParamPortDefinition, &pd0) == OMX_ErrorNone);
             memset(&pd1, 0, sizeof(pd1));
             pd1.nSize = sizeof(pd1); pd1.nVersion = 0x01010002u; pd1.nPortIndex = 1u;

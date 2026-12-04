@@ -2,7 +2,7 @@
 /* ============================================================================
  * dijun_vpu_hw_core.h - Decoupled XRING O1 VC8000D/VC8000E Hardware Core API
  *
- * Task: W44-VPU-V2-IMPL (100% pure offline NO_LOCK)
+ * Task: W44-VPU-V2-IMPL (offline build)
  *
  * Implements Layer A of SPEC-VPU-V2-FULL-THROTTLE:
  *   - Pure hardware state machines & register structures

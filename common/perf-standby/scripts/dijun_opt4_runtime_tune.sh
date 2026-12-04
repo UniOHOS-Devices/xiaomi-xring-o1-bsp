@@ -1,6 +1,6 @@
 #!/bin/sh
 # SPDX-License-Identifier: MIT
-# dijun_opt4_runtime_tune.sh - Post-Wave 4.8 Topic 12 v3.2 Runtime Power & Latency Tuner
+# dijun_opt4_runtime_tune.sh - v3.2 Runtime Power & Latency Tuner
 #
 # Applies post-boot.completed runtime tuning without degrading stock OS4 modules:
 #   1. RCU power leak fix: /sys/kernel/rcu_expedited = 0

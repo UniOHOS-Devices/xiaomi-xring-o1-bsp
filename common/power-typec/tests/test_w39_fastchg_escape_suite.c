@@ -837,7 +837,7 @@ static int test_s12_drp_daily_lifecycle_and_safety(void)
 
 int main(void)
 {
-    printf("=== Running Wave 4.4 W39 12-Scenario Fault-Injection Suite ===\n");
+    printf("=== Running W39 12-Scenario Fault-Injection Suite ===\n");
     if (test_s01_golden_15s_window_intercept() != 0) return 1;
     if (test_s02_pre_switch_wifi_escape_gate() != 0) return 1;
     if (test_s03_escape_loss_20s_auto_fallback() != 0) return 1;

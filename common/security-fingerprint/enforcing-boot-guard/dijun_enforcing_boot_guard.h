@@ -1,5 +1,5 @@
 /* SPDX-License-Identifier: Apache-2.0
- * dijun_enforcing_boot_guard.h - Post-Wave 4.8 Cold-Boot SELinux Enforcing 90s Self-Rescue Watchdog
+ * dijun_enforcing_boot_guard.h - Cold-Boot SELinux Enforcing 90s Self-Rescue Watchdog
  * Target: /vendor/bin/dijun_enforcing_boot_guard (OHOS musl AArch64 PIE, PAC+BTI)
  * SELinux domain: u:r:dijun_selinux_probe:s0 (reuses existing exempt domain; new_domains == 0)
  *

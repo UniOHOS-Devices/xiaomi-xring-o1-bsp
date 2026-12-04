@@ -1,5 +1,5 @@
 /* SPDX-License-Identifier: Apache-2.0
- * clatd_core.h - Wave 4.9B Track 5 Stateless 464XLAT (RFC 6877 / RFC 7915 / RFC 7050) Core Engine
+ * clatd_core.h - Track 5 Stateless 464XLAT (RFC 6877 / RFC 7915 / RFC 7050) Core Engine
  *
  * Pure C11 bounds-checked IPv4 <-> IPv6 stateless packet translator & NAT64 prefix resolver
  * for pure-IPv6 5G SA cellular bearers (e.g. wwan0 / wwan1 -> v4-wwan0 / v4-wwan1) and

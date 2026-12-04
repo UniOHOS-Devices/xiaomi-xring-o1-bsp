@@ -1,7 +1,7 @@
 #!/bin/sh
 # SPDX-License-Identifier: Apache-2.0
 # hotbind_verify_postw48_audio_bt_dac.sh - Pure Toybox POSIX /bin/sh reversible MS_BIND
-# hotbind & verification script for Post-Wave 4.8 Track E:
+# hotbind & verification script for Track E:
 #   1. Dual CS35L43 Full-Power Acoustics (18dB/409 + CAL_R gating + 200% vocal + landscape L/R + SpatialDap)
 #   2. Wireless Lossless BT Grand Slam (LHDC V5 + L2HC + LDAC + LC3 + AAC + SBC) + Settings_6g
 #   3. Type-C Zero-Pop 15ms Mute-Ramp & External USB DAC Bit-Perfect Hardware Passthrough

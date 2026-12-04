@@ -1,5 +1,5 @@
 /* SPDX-License-Identifier: Apache-2.0
- * dijun_fod_touch_bridge.c - Post-Wave 4.8 Calibrated Ultrasonic FOD Touch Bridge
+ * dijun_fod_touch_bridge.c - Calibrated Ultrasonic FOD Touch Bridge
  * Target: /vendor/bin/dijun_fod_touch_bridge (Static AArch64 PIE/Exec, PAC+BTI)
  *
  * Security & Hardware Invariants:

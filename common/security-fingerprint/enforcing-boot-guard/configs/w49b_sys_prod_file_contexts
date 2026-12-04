@@ -1,4 +1,4 @@
-# Wave 4.9B sys_prod_b bootanimation file_contexts solidification
+# sys_prod_b bootanimation file_contexts solidification
 /sys_prod/etc/bootanimation/uniohos-bootanim                     u:object_r:bootanimation_exec:s0
 /sys_prod/etc/bootanimation/bootanimation-real\.bak              u:object_r:bootanimation_exec:s0
 /sys_prod/etc/bootanimation/uniohos_wordmark\.sdf                u:object_r:sys_prod_file:s0

@@ -1,6 +1,6 @@
 #!/bin/sh
 # SPDX-License-Identifier: Apache-2.0
-# Wave 4.9B Track 5 (`w49b-t5-wifi320-loc-ril`) Coldboot Convergence Fragment
+# Track 5 (`w49b-t5-wifi320-loc-ril`) Coldboot Convergence Fragment
 # Target consumer: `w49b-t6` single-point convergence into `dijun_m4_coldboot.sh`.
 #
 # Strict Toybox / POSIX Constraints:

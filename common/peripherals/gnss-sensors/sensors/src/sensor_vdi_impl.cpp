@@ -3,7 +3,7 @@
  * sensor_vdi_impl.cpp — Pure aarch64-linux-ohos musl Sensor VDI plugin
  *   (/vendor/lib64/libhdi_sensor_impl.z.so) for Xiaomi 15S Pro (dijun / XRING O1).
  *
- * Wave 3.3 (2026-11-20):
+ * (2026-11-20):
  *   - Expanded sensor catalog from 9 -> 22 sensors matching .115 libsensor_service.z.so.
  *   - Fixed ID 260/261 collision: PEDOMETER_DETECTION=265, PEDOMETER=266,
  *     MAGNETIC_FIELD_UNCALIBRATED=261 (ID 260 is never polluted).

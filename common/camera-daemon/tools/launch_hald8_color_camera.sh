@@ -1,6 +1,6 @@
 #!/bin/sh
 # SPDX-License-Identifier: Apache-2.0
-# Post-Wave 4.8 Xiaomi HyperOS Hald8Color Camera (MiuiCamera.apk v6.7) Container Launcher
+# Xiaomi HyperOS Hald8Color Camera (MiuiCamera.apk v6.7) Container Launcher
 #
 # Safety & Toybox Contract:
 #   1. Default --dry-run when FORCE_DRY_RUN=1 -> 100% offline zero-device-touch (rc=0).

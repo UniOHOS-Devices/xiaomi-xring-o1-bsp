@@ -1,5 +1,5 @@
 /* SPDX-License-Identifier: Apache-2.0
- * dijun_nlp_resolver.h - Wave 4.9B Track 5 Zero-Container Four-Tier Native Location Resolver
+ * dijun_nlp_resolver.h - Track 5 Zero-Container Four-Tier Native Location Resolver
  *
  * Four-tier native HarmonyOS architecture (allow_container_assist = false by default):
  *   Tier 1 (<10ms, 0 B network): 4096-entry persistent LRU cache with O(1) FNV-1a 64-bit

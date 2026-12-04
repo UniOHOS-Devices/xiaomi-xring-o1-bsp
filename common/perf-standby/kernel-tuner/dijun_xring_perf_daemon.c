@@ -1,12 +1,12 @@
 /* SPDX-License-Identifier: Apache-2.0 */
 /*
- * dijun_xring_perf_daemon.c (v2.0 — Wave 4.1 R5)
+ * dijun_xring_perf_daemon.c (v2.0 — R5)
  *
  * XRING O1 10-Core 4-Cluster (`policy0/2/4/8`) Frame-Aware Scheduler,
  * `cpuset/top-app` + `cpuset/vip` (`4-9`) Render Thread Binder, and
  * `/sys/class/devfreq/` Coordinated Mali-G925 GPU + DDR + L3 Scaling Daemon.
  *
- * Key Wave 4.1 R5 Upgrades:
+ * Key Upgrades:
  *  1. Fixes R4 `perf_daemon.log` `ENOENT`: defaults to `/data/vendor/dijun/perf_daemon.log`
  *     (fallback `/data/local/tmp/dijun_xring_perf.log`), pre-writes boot identity banner,
  *     and accepts `--standby-ms` up to `120000 ms`.

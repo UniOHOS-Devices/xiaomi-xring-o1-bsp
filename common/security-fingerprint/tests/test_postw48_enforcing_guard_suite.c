@@ -282,7 +282,7 @@ int main(void) {
         }
     }
 
-    /* T7 (Post-Wave 4.8 R2): Exact real 15-char SceneBoard comm "ohos.sceneboard" with empty cmdline */
+    /* T7 (R2): Exact real 15-char SceneBoard comm "ohos.sceneboard" with empty cmdline */
     {
         char r7[320]; snprintf(r7, sizeof(r7), "%s/t7", base);
         seed_all_5_vitals(r7);

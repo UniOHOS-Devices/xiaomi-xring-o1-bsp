@@ -145,7 +145,7 @@ struct dijun_os4_hw_diag {
     uint32_t npu_aiawb_enabled_count;
     uint32_t npu_aiawb_degraded_count;
     char     last_aiawb_source[48];
-    /* Post-Wave 4.8 SAT / ISZ / Route B ISP Handover telemetry appended at tail */
+    /* SAT / ISZ / Route B ISP Handover telemetry appended at tail */
     uint8_t  sat_node_present;
     uint8_t  sat_dual_standby_ready;
     uint8_t  isz_active_mode;          /* enum dijun_cam_isz_mode */
@@ -227,7 +227,7 @@ public:
         uint32_t capture_h);
     void StopStream();
     void ClearLastValidFrame();
-    /* Post-Wave 4.8 Route B (<120ms) exclusive ISP handover:
+    /* Route B (<120ms) exclusive ISP handover:
      * Tears down active session, destroys RCam::CameraProvider, and closes any open
      * /dev/xrisp-manager (or configured xrisp_dev_path) fd so kernel xrisp_cdm_close()
      * resets dev_opened 1 -> 0 with 0 EBUSY. */
@@ -602,7 +602,7 @@ private:
     char     last_aiawb_source_[48];
     char     fallback_tag_[64];
     char     last_stage_[64];
-    /* Post-Wave 4.8 SAT / ISZ / Route B ISP Handover state */
+    /* SAT / ISZ / Route B ISP Handover state */
     uint8_t  sat_node_present_;
     uint8_t  sat_enable_hint_;
     uint8_t  sat_dual_standby_ready_;

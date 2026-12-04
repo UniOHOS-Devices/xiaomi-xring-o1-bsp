@@ -1,6 +1,6 @@
 /* SPDX-License-Identifier: Apache-2.0
  * xr_audio_backend.h - Bionic [vendor] namespace XRING O1 Stage B audio backend
- * Post-Wave 4.8 Full-Power Dual-Speaker Acoustics (18dB/409 + CAL_R gating + 200% vocal boost
+ * Full-Power Dual-Speaker Acoustics (18dB/409 + CAL_R gating + 200% vocal boost
  * + landscape 180-deg pre-crossover L/R swap + Original/SpatialDap dual sound effect backend),
  * W47 BT Audio Grand Slam (LHDC V5 + LDAC + L2HC + LC3 + ASHA + AAC + SBC),
  * Track D ADSP bidirectional silent incall-rec (pcmC0D15c), and

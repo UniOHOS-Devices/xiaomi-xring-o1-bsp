@@ -3,7 +3,7 @@
  * dijun_vpu_wire_io.h - Unix Domain Socket (AF_UNIX SOCK_SEQPACKET) + SCM_RIGHTS
  *                       Framing Helpers for Layer B (Server) & Layer C (Client)
  *
- * Task: W44-VPU-V2-IMPL (100% pure offline NO_LOCK)
+ * Task: W44-VPU-V2-IMPL (offline build)
  *
  * Kept strictly OUTSIDE src/vpu_hw_core/ so libdijun_vpu_hw_core has ZERO
  * socket / sendmsg / recvmsg symbols.

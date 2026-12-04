@@ -620,7 +620,7 @@ int w39_guard_step(w39_guard_ctx_t *ctx, int64_t override_uptime_ms, uint64_t no
                             "%d\n", wls_rx_sleep);
     (void)w39_write_rel_fmt(sysroot, "/sys/class/xm_power/charger/smart_charge/smart_chg",
                             "%u\n", smart_hex);
-    /* Post-Wave 4.8: Clear artificial smart_fv capacity lock -> release true 6100mAh capacity */
+    /* Post-Clear artificial smart_fv capacity lock -> release true 6100mAh capacity */
     int eff_smart_fv = 0;
     if (ctx->cfg.unlock_smart_fv_zero >= 0) {
         (void)w39_write_rel_fmt(sysroot, "/sys/class/xm_power/charger/smart_charge/smart_fv",

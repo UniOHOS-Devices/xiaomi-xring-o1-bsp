@@ -1,5 +1,5 @@
 /* SPDX-License-Identifier: Apache-2.0
- * dijun_w39_guard.h - Wave 3.9 Chapter 7 Guardrail #3 & #5 C11 Safety Suite:
+ * dijun_w39_guard.h - Chapter 7 Guardrail #3 & #5 C11 Safety Suite:
  *   1. dijun_typec_escape_hatch:
  *      - Gate 1: Cold-boot first 15s (15,000 ms) hard-locks USB peripheral (ttyACM0 online)
  *                & latches maintenance shell hold if interrupted;
@@ -57,7 +57,7 @@ extern "C" {
 #define W39_BYPASS_RESUME_SOC            75
 #define W39_REVCHG_MIN_SOC               25
 
-/* Post-Wave 4.8 Charge Rate Tiers (mA battery-side equiv) & Auto-Bypass Scene Bitmask */
+/* Charge Rate Tiers (mA battery-side equiv) & Auto-Bypass Scene Bitmask */
 #define W39_TIER_30W_MA                  6000
 #define W39_TIER_45W_MA                  9000
 #define W39_TIER_67W_MA                  13400
@@ -173,7 +173,7 @@ typedef struct {
     uint64_t escape_watchdog_timeout_ms;
     bool magic_close_on_shutdown;
     w39_drp_wloss_action_t drp_wireless_loss_action;
-    /* Post-Wave 4.8: PPS unlock (smart_fv=0), custom cap 50..100, UI 100% normalize, auto-bypass scenes */
+    /* Post-PPS unlock (smart_fv=0), custom cap 50..100, UI 100% normalize, auto-bypass scenes */
     int custom_cap_pct;        /* 0 -> default 100%, or 50..100 */
     int ui_normalize_cap;      /* -1/0 = auto(1 when custom_cap<100), 1 = force on, 2 = force off */
     int auto_bypass_master;    /* 0 = default ON, 1 = ON, -1 = OFF */

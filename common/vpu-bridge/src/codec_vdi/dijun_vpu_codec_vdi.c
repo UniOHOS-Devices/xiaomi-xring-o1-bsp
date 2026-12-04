@@ -2,7 +2,7 @@
 /* ============================================================================
  * dijun_vpu_codec_vdi.c - Pure OHOS Musl VPU Bridge v1/v2 Client + CB1 Helpers
  *
- * Task: W44-VPU-V2-IMPL (100% pure offline NO_LOCK)
+ * Task: W44-VPU-V2-IMPL (offline build)
  * Zero abort/assert/exit/fchmod/chmod/emutls, strict Unix Socket + SCM_RIGHTS.
  * ============================================================================ */
 

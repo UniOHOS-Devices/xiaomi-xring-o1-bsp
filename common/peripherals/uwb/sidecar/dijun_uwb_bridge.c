@@ -1,8 +1,8 @@
 /* SPDX-License-Identifier: Apache-2.0
- * dijun_uwb_bridge.c - Wave 4.9B Sidecar Single-FD Multi-Client UWB Server Engine
+ * dijun_uwb_bridge.c - Sidecar Single-FD Multi-Client UWB Server Engine
  * ZERO fchmod(), ZERO abort(), ZERO emutls, ZERO second /dev/sr200 open!
  *
- * Wave 4.9B Fixes:
+ * Fixes:
  *   1. BUG-UWB-3D: Exclusive single srv->tr /dev/sr200 ownership. When srv->hw_open
  *      is active, DIJUN_UWB_OP_SELFTEST NEVER opens a second /dev/sr200 and NEVER
  *      pulls SR200_PWR_DISABLE(0) reset_gpio low — it runs a lightweight in-band

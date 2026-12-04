@@ -266,7 +266,7 @@ struct dijun_uwb_bridge_stats {
     uint32_t failsafe_degrade_cnt;
     uint32_t total_opens;
     uint32_t total_closes;
-    /* Post-Wave 4.8 SR200 cold-start HBCI firmware download & UCI READY telemetry */
+    /* SR200 cold-start HBCI firmware download & UCI READY telemetry */
     uint32_t fw_download_count;
     uint32_t fw_bytes_loaded;
     uint32_t uci_state_ready;

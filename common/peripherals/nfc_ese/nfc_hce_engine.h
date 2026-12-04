@@ -1,5 +1,5 @@
 /* SPDX-License-Identifier: Apache-2.0
- * nfc_hce_engine.h - Post-Wave 4.8 SN110U NCI 2.0 Dual-Layer Routing Engine
+ * nfc_hce_engine.h - SN110U NCI 2.0 Dual-Layer Routing Engine
  * (On-Host HCE / NDEF Tap-to-Pay / Non-Encrypted Access Card Vault +
  *  Off-Host Hardware eSE 0xC0 Screen-Off / Battery-Off Transit Card Routing).
  */

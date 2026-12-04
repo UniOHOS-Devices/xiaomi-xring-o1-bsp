@@ -3,7 +3,7 @@
  * dijun_vpu_codec_sw.h — Kernel VCMD/Memmap Probe, P010/NV12/NV21 Normalizer,
  *                        & Standards-Compliant H.264 CAVLC / HEVC CABAC SW Fallback
  *
- * Task: HW-W38-VPU-NPU (100% pure offline NO_LOCK)
+ * Task: HW-W38-VPU-NPU (offline build)
  * Pure C11, zero abort/assert/exit/fchmod/chmod, <= 80 Mbps clamp, <= 2 MiB AU cap.
  * ============================================================================ */
 

@@ -1,6 +1,6 @@
 #!/bin/sh
 # SPDX-License-Identifier: Apache-2.0
-# Post-Wave 4.8 Reversible Inner-Loop MS_BIND Hot-Bind & Rollback Script (Topic 2: Sec + FP)
+# Reversible Inner-Loop MS_BIND Hot-Bind & Rollback Script (Topic 2: Sec + FP)
 # Pure Toybox POSIX /bin/sh + MIRBSD KSH R59 safe; default --dry-run; FORCE_DRY_RUN=1 overrides all.
 # Strictly ZERO touch of /data/chipset/el1/userauth/userauth_db.bin; enforces BRI=0 on exit.
 set -eu
@@ -17,7 +17,7 @@ usage() {
   cat <<'EOF'
 Usage: sh hotbind_postw48_sec_fp.sh [OPTIONS]
   --dry-run            Default: print bind map & verify syntax (0 device touch)
-  --apply              Reversibly MS_BIND staged Post-Wave 4.8 binaries/libs (RO)
+  --apply              Reversibly MS_BIND staged binaries/libs (RO)
   --rollback           Unmount all MS_BIND overlays cleanly
   --stage-dir <dir>    Staging directory holding verified ARM64 binaries
   --keep-screen        Skip BRI=0 write on exit

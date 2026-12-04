@@ -1,5 +1,5 @@
 /* SPDX-License-Identifier: Apache-2.0
- * nfc_hce_engine.c - Post-Wave 4.8 SN110U NCI 2.0 Dual-Layer Routing Engine
+ * nfc_hce_engine.c - SN110U NCI 2.0 Dual-Layer Routing Engine
  *
  * Layer 1 (On-Host HarmonyOS DH 0x00, pwr=0x3B):
  *   - NDEF Type 4 Tag (Alipay Tap-to-Pay / 碰一下, D2 76 00 00 85 01 01)

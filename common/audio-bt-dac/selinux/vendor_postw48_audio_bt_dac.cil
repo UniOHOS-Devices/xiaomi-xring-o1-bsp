@@ -1,4 +1,4 @@
-;; [Wave 4.9B Track 4 + Post-Wave 4.8 Track E] Minimal SELinux CIL delta for EXISTING domains only.
+;; [Track 4 + Track E] Minimal SELinux CIL delta for EXISTING domains only.
 ;; Covers:
 ;;   1. dijun_sidecar_bridge direct USB DAC/ADC /dev/snd/pcmC* open+ioctl, /proc/asound read & runtime_state write
 ;;   2. dijun_sidecar_bridge dlopen of /vendor/lib64/soundfx/libswdapaidl.so & external liblhdcv5.so

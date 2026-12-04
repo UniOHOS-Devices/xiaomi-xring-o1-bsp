@@ -1,5 +1,5 @@
 /* SPDX-License-Identifier: Apache-2.0
- * test_postw48_smart_aod.c - Post-Wave 4.8 Pillar 2 Host 3-Mode Verification Suite
+ * test_postw48_smart_aod.c - Pillar 2 Host 3-Mode Verification Suite
  * (Normal -O2 / ASan+UBSan+LSan / TSan) for 5s 1Hz Smart AOD + OLED Burn-In Guard.
  */
 #define _GNU_SOURCE
@@ -261,7 +261,7 @@ int main(void)
     }
     assert(atomic_load(&ops) == 480);
 
-    /* Mandatory teardown: AOD=OFF & BRI=0 + Wave 4.9B AOD-BUG-04 / AOD-BUG-06 IPC & zero sysfs write check */
+    /* Mandatory teardown: AOD=OFF & BRI=0 + AOD-BUG-04 / AOD-BUG-06 IPC & zero sysfs write check */
     assert(smart_aod_force_off(&ctx, true) == 0);
     assert(ctx.ipc_packets_sent >= 6u);
     read_file_str(bl_path, sbuf, sizeof(sbuf));
@@ -278,7 +278,7 @@ int main(void)
     }
     assert(rx_pkts >= 6u);
 
-    /* T7: Wave 4.9B touch_aod_core IPC convergence (zero direct sysfs backlight write + <2ms TOUCH_BOOST) */
+    /* T7: touch_aod_core IPC convergence (zero direct sysfs backlight write + <2ms TOUCH_BOOST) */
     write_file_str(bl_path, "777\n");
     write_file_str(dz_path, "2\n");
     touch_aod_ctx_t tctx;
@@ -305,7 +305,7 @@ int main(void)
     memset(&rxm, 0, sizeof(rxm));
     assert(recv(ipc_rx, &rxm, sizeof(rxm), MSG_DONTWAIT) == (ssize_t)sizeof(rxm));
     assert(rxm.magic == DIJUN_AOD_IPC_MAGIC && rxm.cmd == DIJUN_AOD_CMD_TOUCH_BOOST);
-    printf("[PASS] T7 Wave 4.9B touch_aod_core + smart_aod_core zero-sysfs IPC convergence + <2ms TOUCH_BOOST\n");
+    printf("[PASS] T7 touch_aod_core + smart_aod_core zero-sysfs IPC convergence + <2ms TOUCH_BOOST\n");
 
     close(ipc_rx);
     unsetenv(DIJUN_AOD_IPC_ENV_KEY);

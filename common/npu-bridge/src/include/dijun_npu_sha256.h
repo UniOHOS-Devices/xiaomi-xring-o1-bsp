@@ -3,7 +3,7 @@
  * dijun_npu_sha256.h - Self-Contained FIPS 180-4 SHA-256, NBG Model Validator,
  *                      and Atomic RCamControlSettings.txt Gate Writer
  *
- * Task: W45-NPU-FULL-IMPL (100% pure offline NO_LOCK)
+ * Task: W45-NPU-FULL-IMPL (offline build)
  * Zero external crypto deps, zero abort/assert/exit/fchmod/chmod/sed -i.
  * ============================================================================ */
 

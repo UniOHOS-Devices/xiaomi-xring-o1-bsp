@@ -528,7 +528,7 @@ int dijun_fp_seed_mode_conf(const char *conf_path)
         return (errno == EEXIST) ? 0 : -errno;
     }
     static const char k_default_conf[] =
-        "# Post-Wave 4.8 Goodix 3D Ultrasonic FP Mode\n"
+        "# Goodix 3D Ultrasonic FP Mode\n"
         "blind_unlock=1\n"
         "low_bat_cutoff_pct=15\n"
         "haptic_ms=12\n"

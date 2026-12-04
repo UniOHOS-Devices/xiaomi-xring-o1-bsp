@@ -623,7 +623,7 @@ int32_t NormalizeStreamingSurfaceFormat(const ActiveStreamState *st)
     if (!st || st->format <= 0) {
         return OHOS::Camera::DIJUN_PIXEL_FMT_YCRCB_420_SP;
     }
-    /* Wave 4.9B CAM-HDR-01: Unconditionally map all 10-bit P010 representations:
+    /* CAM-HDR-01: Unconditionally map all 10-bit P010 representations:
      * fmt=6 / 7 / 54 (0x36) / 2001 / 35 -> 35 (YCBCR_P010), 2002 / 36 -> 36 (YCRCB_P010). */
     switch (st->format) {
     case 6:
@@ -668,7 +668,7 @@ void ApplyControlSettingsBlob(
     }
     struct dijun_cam_settings cur = *settings;
     (void)OHOS::Camera::OhosMetadataCodec::DecodeControlSettings(blob, cur);
-    /* Post-Wave 4.8: Front ov32b (sensor=1/5) supports up to 60fps (4K60/1080p60) with 256B DMA stride */
+    /* Post-Front ov32b (sensor=1/5) supports up to 60fps (4K60/1080p60) with 256B DMA stride */
     const bool is_front_sid = (sensor_id == 1u || sensor_id == 5u);
     if (is_front_sid && cur.fps_max > 60) {
         cur.fps_max = 60;
@@ -4458,7 +4458,7 @@ public:
         meta.focus_distance_diopters = ((ssnap.pro_manual_flags & DIJUN_PRO_FLAG_MANUAL_FOCUS) != 0u)
                                            ? ssnap.manual_focus_distance
                                            : 1.0f;
-        /* Wave 3.4 P0-2: Include 0x10050005 (OHOS_STATUS_CAMERA_CURRENT_ZOOM_RATIO, UINT32, 100=1.0x) */
+        /* P0-2: Include 0x10050005 (OHOS_STATUS_CAMERA_CURRENT_ZOOM_RATIO, UINT32, 100=1.0x) */
         const uint32_t cur_zoom_x100 = __atomic_load_n(&zoom_ratio_x100_, __ATOMIC_ACQUIRE);
         OhosMetadataCodec::BuildDeviceStatus(meta, cur_zoom_x100, metaOut, ssnap.video_stab_mode);
         return 0;
@@ -4467,7 +4467,7 @@ public:
     /* [slot 16: +0x080] V1_2::Reset */
     virtual int32_t Reset()
     {
-        /* Wave 3.4 P0-4: NEVER call Close()/ReleaseSession(0) on Reset()!
+        /* P0-4: NEVER call Close()/ReleaseSession(0) on Reset()!
          * Only stop active stream workers and reset session settings while preserving
          * cam_client_ and valid session_id_ so subsequent mode switches (Session 2)
          * reuse this device without -107 (-ENOTCONN). */

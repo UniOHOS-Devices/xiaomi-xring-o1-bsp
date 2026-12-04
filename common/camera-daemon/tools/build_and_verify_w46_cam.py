@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: Apache-2.0
 """
-Post-Wave 4.8 Flagship Multi-Camera SAT/ISZ, Default NPU AI-AWB, 2-Stage DPS MIVI,
+Flagship Multi-Camera SAT/ISZ, Default NPU AI-AWB, 2-Stage DPS MIVI,
 4-Tier Hald8Color 3D LUT, 256B Stride Front 4K60, & CameraSessionArbiter Deterministic Builder,
 ELF Security Gate, Normal + ASan/UBSan/LSan + TSan Host Test Runner, Poisoned-PATH Hotbind Gate,
 Upstream Read-Only Integrity Check, and Hygiene Verifier.

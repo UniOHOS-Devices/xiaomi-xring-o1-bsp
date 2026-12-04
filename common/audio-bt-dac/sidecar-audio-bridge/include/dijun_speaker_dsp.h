@@ -2,14 +2,14 @@
  * dijun_speaker_dsp.h - Pure IEEE-754 zero-libm full-power dual-speaker conditioner for
  * Xiaomi 15S Pro (Top micro-cavity RCV-Speaker T @ Slot 0 / Ch0 + Bottom main Speaker B @ Slot 1 / Ch1).
  *
- * Post-Wave 4.8 Full-Power Acoustics Upgrade:
+ * Full-Power Acoustics Upgrade:
  *   1. Removes 3-layer redundant attenuation (when CS35L43 Actisonic DSP + CAL_R active):
  *      - Hardware mixer restored in xr_audio_backend.c to stock OS4.0.5.0 18 dB / 409 (0.00 dB).
  *      - Top extra -1.50 dB pre-trim removed (DIJUN_SPK_TOP_PRETRIM_GAIN = 1.0f).
  *      - Bottom main speaker soft-limiter ceiling released to 28000 (-1.36 dBFS).
  *      - Top micro-speaker soft-limiter ceiling released to 18860 (-4.80 dBFS).
  *      - Single-layer 1.0 ms lookahead soft-limiter + high-level dynamic narrowband resonance
- *        suppression guarantees ~+9 dB SPL gain vs Wave 4.5 with 0 flat-top clipped samples.
+ *        suppression guarantees ~+9 dB SPL gain vs with 0 flat-top clipped samples.
  *   2. Landscape 180-degree Pre-Crossover L/R Auto-Swap:
  *      - Executed strictly BEFORE physical HPF crossover and asymmetric ceiling limiting,
  *        keeping 220 Hz LR4 HPF + 18860 ceiling locked to physical Top Ch0 and 115 Hz BW2
@@ -289,7 +289,7 @@ static inline void dijun_biquad_calc_bw2_lpf(double fc_hz, uint32_t fs_hz,
     out->a2 = (1.0 - sqrt2 * k + k2) * norm;
 }
 
-/* Wave 4.9B BUG-AUD-1D/1E: Zero-libm 4-stage cascaded Butterworth anti-aliasing LPF (LR4 24dB/oct)
+/* BUG-AUD-1D/1E: Zero-libm 4-stage cascaded Butterworth anti-aliasing LPF (LR4 24dB/oct)
  * + 4-point Hermite cubic polyphase resampler to 48000 Hz for non-USB routes (8k..384k -> 48kHz),
  * guaranteeing XR_media1 always runs at 48000 Hz and speaker HPF crossover stays at 220Hz/115Hz. */
 struct dijun_src48_state {

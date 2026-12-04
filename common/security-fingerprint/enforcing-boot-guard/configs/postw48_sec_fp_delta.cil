@@ -1,5 +1,5 @@
 ;; ============================================================================
-;; Post-Wave 4.8 Topic 2 R2 SELinux Minimal Enforcing Delta
+;; R2 SELinux Minimal Enforcing Delta
 ;; Base: merges postw48_sec_fp_delta.cil (W44 FP + Boot Guard + Sovereign)
 ;;       + live-2a Enforcing=1 31-rule gap closure (05_enforcing_avc_audit.json)
 ;;       + real SceneBoard (u:r:system_basic_hap:s0 / comm=ohos.sceneboard) proc read

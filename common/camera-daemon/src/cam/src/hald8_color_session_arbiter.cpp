@@ -1,6 +1,6 @@
 /* SPDX-License-Identifier: Apache-2.0 */
 /* ============================================================================
- * dijun Post-Wave 4.8 Dual-Stack Hald8Color Camera Session Arbiter & Zero-Copy
+ * dijun Dual-Stack Hald8Color Camera Session Arbiter & Zero-Copy
  * Shared DCIM Gallery Indexer (`hald8_color_session_arbiter.cpp`)
  * ============================================================================ */
 

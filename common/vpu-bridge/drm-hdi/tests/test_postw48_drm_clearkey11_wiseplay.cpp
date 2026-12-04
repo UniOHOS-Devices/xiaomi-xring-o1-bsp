@@ -1,5 +1,5 @@
 /* SPDX-License-Identifier: Apache-2.0 */
-/* Post-Wave 4.8 Comprehensive Host Suite for DRM HDI v1.1 ClearKey 1.1 + Clean WisePlay=false
+/* Comprehensive Host Suite for DRM HDI v1.1 ClearKey 1.1 + Clean WisePlay=false
  * Covers:
  *   1. Exact .115 libdrm_stub_1.1.z.so C++ Itanium ABI vtable slot verification
  *      (HdiBase 2-slot header -> slot 2 = +0x10 IsMediaKeySystemSupported,

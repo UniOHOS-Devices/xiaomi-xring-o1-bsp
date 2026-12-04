@@ -2,10 +2,10 @@
 /* ============================================================================
  * dijun_npu_bridge.c - Bionic Sidecar XRING O1 NPU v2 Runtime & AI AWB Daemon
  *
- * Task: W45-NPU-FULL-IMPL (100% pure offline NO_LOCK)
+ * Task: W45-NPU-FULL-IMPL (offline build)
  * Silicon: VeriSilicon VIP9000 NanoQI MP6 (PID 0x1000002B, npu_subsys / hpc)
  *
- * Wave 4.5 v2 Core Fixes & Upgrades:
+ * v2 Core Fixes & Upgrades:
  *   1. Fix 1 (Eliminate dev_mask=0xf5):
  *      - Strictly open /dev/hpc-cdev -> ioctl(HDEV_BOOT=0x5800) BEFORE opening
  *        /dev/hpc-rpmsg (hpc_rpmsg.ko hrpdev_open returns -ENODEV prior to boot).

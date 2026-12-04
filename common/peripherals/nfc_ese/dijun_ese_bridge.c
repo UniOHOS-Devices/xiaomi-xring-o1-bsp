@@ -5,7 +5,7 @@
  * to OS4.0.5.0 android.hardware.secure_element.ISecureElement/eSE1 (MiTEE GP eSE / xiaomi_nfcese)
  * via dynamic dlopen("libbinder_ndk.so") so DT_NEEDED stays [libdl.so, libc.so].
  *
- * Wave 4.9B Strict Hardware & Security Contract:
+ * Strict Hardware & Security Contract:
  *   1. BUG-NFC-3A: ZERO direct access/open/ioctl/close on /dev/nxp-nci (prevents kernel
  *      nfc_dev_flush() from killing dijun_nfc_bridge's RX thread). Any eSE power/reset
  *      assistance is proxied over /dev/unix/socket/dijun/nfc.v1 (DIJUN_NFC_MSG_ESE_POWER_CTL).

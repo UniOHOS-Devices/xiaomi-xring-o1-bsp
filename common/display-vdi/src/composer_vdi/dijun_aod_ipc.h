@@ -1,7 +1,7 @@
 /*
  * SPDX-License-Identifier: Apache-2.0
  *
- * Wave 4.9B Track 1: Unified local AF_UNIX SOCK_DGRAM control protocol for
+ * Track 1: Unified local AF_UNIX SOCK_DGRAM control protocol for
  * Xiaomi o2s 1Hz GRAM Hardware AOD & <2ms LTPO touch boost convergence.
  *
  * All backlight / mi_disp doze_brightness / DRM DOZE -> DOZE_SUSPEND transitions

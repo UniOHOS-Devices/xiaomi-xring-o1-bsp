@@ -1,6 +1,6 @@
 RGED DELTA: w49_t4_bh18_mrcb <<<
 ;; ============================================================================
-;; Wave 4.9 Track 4 (w49-t4-net-loc-enf) Unified SELinux Surgical Delta
+;; Track 4 (w49-t4-net-loc-enf) Unified SELinux Surgical Delta
 ;; Baseline: vendor_common.v21_r3.cil (SHA-256: 8cb8ec2a..., policy.31: bcf3e6ad...)
 ;;
 ;; Converges:
@@ -124,7 +124,7 @@ RGED DELTA: w49_t4_bh18_mrcb <<<
 
 ;; >>> BEGIN MERGED DELTA: w49b_t1 <<<
 ;; ============================================================================
-;; Wave 4.9B Track 1 Incremental SELinux CIL Delta (selinux_delta_t1.cil)
+;; Track 1 Incremental SELinux CIL Delta (selinux_delta_t1.cil)
 ;; Scope: AOD IPC convergence, LTPO EROFS config & <2ms touch boost, VDI data
 ;; Constraint: new_domains == 0 (strictly incremental allow rules only)
 ;; Integrator: w49b-t6 single-point vendor_common CIL merge
@@ -159,7 +159,7 @@ RGED DELTA: w49_t4_bh18_mrcb <<<
 
 ;; >>> BEGIN MERGED DELTA: w49b_t2 <<<
 ;; ============================================================================
-;; Wave 4.9B Track 2 (w49b-t2-vpu-cam-hdr) Surgical SELinux CIL Delta
+;; Track 2 (w49b-t2-vpu-cam-hdr) Surgical SELinux CIL Delta
 ;; Target consumer: w49b-t6 single-point policy.31 / developer_policy convergence
 ;; Baseline: vendor_common.v21_r3.cil (+ w49-t4 MRC-B delta)
 ;;
@@ -224,7 +224,7 @@ RGED DELTA: w49_t4_bh18_mrcb <<<
 
 ;; >>> BEGIN MERGED DELTA: w49b_t3 <<<
 ;; ============================================================================
-;; Wave 4.9B Track 3 (w49b-t3-sens-fp-vib) Minimal Enforcing SELinux Delta CIL
+;; Track 3 (w49b-t3-sens-fp-vib) Minimal Enforcing SELinux Delta CIL
 ;; Scope: SensorHub MRC-A, Goodix Ultrasonic Fingerprint (FP-BUG-01..05),
 ;;        CS40L26A True Resonance Haptics (VIB-BUG-01..05).
 ;; Hard Invariants:
@@ -256,7 +256,7 @@ RGED DELTA: w49_t4_bh18_mrcb <<<
 ;; <<< END MERGED DELTA: w49b_t3 <<<
 
 ;; >>> BEGIN MERGED DELTA: w49b_t4 <<<
-;; [Wave 4.9B Track 4] Minimal SELinux CIL delta for single-point convergence by w49b-t6.
+;; [Track 4] Minimal SELinux CIL delta for single-point convergence by w49b-t6.
 ;; Zero new domains, zero new types, zero neverallow regressions.
 (allow dijun_sidecar_bridge data_vendor_40 (file (append create getattr lock open read rename setattr unlink write)))
 (allow dijun_sidecar_bridge dijun_sidecar_data_file (dir (add_name create getattr open read remove_name search write)))
@@ -308,7 +308,7 @@ RGED DELTA: w49_t4_bh18_mrcb <<<
 
 ;; >>> BEGIN MERGED DELTA: w49b_t5 <<<
 ;; ============================================================================
-;; Wave 4.9B Track 5 (w49b-t5-wifi320-loc-ril) Surgical SELinux CIL Delta
+;; Track 5 (w49b-t5-wifi320-loc-ril) Surgical SELinux CIL Delta
 ;; Target consumer: w49b-t6 single-point policy.31 / developer_policy convergence
 ;; Baseline: vendor_common.v21_r3.cil (+ w49-t2/t3/t4 CIL deltas)
 ;;
@@ -419,7 +419,7 @@ RGED DELTA: w49_t4_bh18_mrcb <<<
 ;; >>> BEGIN MERGED DELTA: w49b_t6_convergence <<<
 
 ;; ============================================================================
-;; Wave 4.9B Track 6 (w49b-t6-selinux-pack) Final Outer-Ring SELinux Closure:
+;; Track 6 (w49b-t6-selinux-pack) Final Outer-Ring SELinux Closure:
 ;;   1. BUG-ENF-05 complete HDI host read-only + search parity on uwb_host_40
 ;;   2. BUG-ENF-08 (/data/vendor/dijun -> dijun_sidecar_data_file) collateral
 ;;      parity across Sidecar bridges, graphics/Mali-Hybris clients, and init

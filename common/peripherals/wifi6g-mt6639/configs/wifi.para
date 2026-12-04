@@ -1,6 +1,6 @@
 # Copyright (C) 2023 Huawei Device Co., Ltd.
 # Licensed under the Apache License, Version 2.0 (the "License");
-# Wave 4.9B Track 5: Full-Blood US 6GHz 320MHz EHT + MT6639 Dual-RF DBDC SAP/STA Coexist (ap0)
+# Track 5: Full-Blood US 6GHz 320MHz EHT + MT6639 Dual-RF DBDC SAP/STA Coexist (ap0)
 
 ohos.boot.odm.conn.schiptype=mt6639
 const.wifi.country_code.conf=0

@@ -449,7 +449,7 @@ void OhosMetadataCodec::BuildCameraAbility(const struct dijun_cam_sensor_desc &d
     const uint8_t af_modes[] = {0u, 1u, 2u, 3u};
     const uint8_t awb_avail_modes[] = {0u, 1u, 2u, 3u, 4u, 5u, 6u}; /* 5=MANUAL */
 
-    /* Post-Wave 4.8: With 256B DMA row-stride fixed end-to-end, front ov32b (cam=1/5) unlocks
+    /* Post-With 256B DMA row-stride fixed end-to-end, front ov32b (cam=1/5) unlocks
      * 1080p@[30,60] & 4K (3840x2160)@[30,60] EIS video while keeping 8K=0 & DNG/RAW=0;
      * Rear sensors (cam=0/2/3/4) expose 8K@[24,30], 4K60 stabilized video, 10-bit P010 HDR Vivid, and Bayer DNG. */
     const bool is_front = (desc.sensor_id == 1u || desc.sensor_id == 5u || desc.facing == DIJUN_CAM_FACING_FRONT);

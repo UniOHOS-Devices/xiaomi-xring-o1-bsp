@@ -1,5 +1,5 @@
 /* SPDX-License-Identifier: Apache-2.0
- * dijun_smart_aod_core.h - Post-Wave 4.8 Raise-to-Wake / Single-Tap 5s 1Hz Smart AOD Backend
+ * dijun_smart_aod_core.h - Raise-to-Wake / Single-Tap 5s 1Hz Smart AOD Backend
  *
  * Implements the hardware-safe Smart AOD state machine for dijun (XRING O1 1440x3200 LTPO OLED):
  *   - Idle screen-off remains at BRI=0 + DSI=disabled (0 mW, poll(-1) s2idle compatible).

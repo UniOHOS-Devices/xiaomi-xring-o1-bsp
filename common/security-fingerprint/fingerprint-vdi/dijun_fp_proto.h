@@ -1,5 +1,5 @@
 /* SPDX-License-Identifier: Apache-2.0
- * dijun_fp_proto.h - Wave 4.3 Goodix Ultrasonic Fingerprint (xiaomi,xiaomi-fp)
+ * dijun_fp_proto.h - Goodix Ultrasonic Fingerprint (xiaomi,xiaomi-fp)
  * Musl VDI <-> Bionic Sidecar 24-byte SOCK_SEQPACKET Wire Contract (fp.v1)
  *
  * Security & Hardware Invariants:
@@ -184,7 +184,7 @@ enum dijun_fp_screen_cmd_id {
 #define DIJUN_MI_FP_NETLINK_PROTO      29
 #define DIJUN_MI_FP_IOC_MAGIC          'g'
 
-/* Post-Wave 4.8 Pixel-Exact Goodix 3D Ultrasonic Calibration (2026-11-28):
+/* Pixel-Exact Goodix 3D Ultrasonic Calibration (2026-11-28):
  * Verified against stock /odm/etc/build.prop on Xiaomi 15S Pro (dijun, 1440x3200):
  *   persist.vendor.sys.fp.us.location.X_Y = 628,2410
  *   persist.vendor.sys.fp.us.size.width_height = 184,184

@@ -2,7 +2,7 @@
 /* ============================================================================
  * dijun_npu_RuntimeProbe.c - Bionic Sidecar XRING O1 NPU v2 CLI Probe
  *
- * Task: W45-NPU-FULL-IMPL (100% pure offline NO_LOCK)
+ * Task: W45-NPU-FULL-IMPL (offline build)
  * Connects to /dev/unix/socket/dijun/npu.v1 (or validates offline assets),
  * prints v1 + v2 telemetry, and supports multi-tensor DMA-BUF self-test.
  * ============================================================================ */

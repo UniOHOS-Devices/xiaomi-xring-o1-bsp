@@ -3,7 +3,7 @@
  * dijun_vpu_hw_dec.c - XRING O1 VC8000D 8K/4K60/P010/AV1/AFBC Hardware Decoder
  *                      with External OH_NativeBuffer DMA-BUF Zero-Copy Pool
  *
- * Task: W44-VPU-V2-IMPL (100% pure offline NO_LOCK)
+ * Task: W44-VPU-V2-IMPL (offline build)
  *
  * Key V2 invariants (SPEC §3, §5, §6):
  *   1. ZERO Sidecar CPU mmap/memcpy when `ext_pool_mode == 1`: external DMA-BUF

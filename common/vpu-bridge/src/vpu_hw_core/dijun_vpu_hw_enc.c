@@ -2,7 +2,7 @@
 /* ============================================================================
  * dijun_vpu_hw_enc.c - XRING O1 VC8000E 4K60 NV12/NV21/P010/UFBC HW Encoder
  *
- * Task: W44-VPU-V2-IMPL (100% pure offline NO_LOCK)
+ * Task: W44-VPU-V2-IMPL (offline build)
  *
  * Eliminates all 7 W43 VENC defects (BUG-VENC-0..6):
  *   - BUG-VENC-1: cfg+0x00 = 0x00 (bBatchMode=0), parallelCoreNum(+0xa0) = 1
@@ -538,7 +538,7 @@ static size_t find_first_vcl_start_offset(const uint8_t *bs, size_t len, uint32_
     return len;
 }
 
-/* Post-Wave 4.8 Screen Recording Fast-Path:
+/* Screen Recording Fast-Path:
  * AArch64 NEON + exact scalar ITU-R BT.709 Limited-Range RGBA_8888 / BGRA_8888 -> NV12
  * directly into EWL linear DMA memory so VC8000E encodes Graphic Surface frames at 60fps
  * even on cores with rgbEnabled==0 ("RGB input core not supported"). */

@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: Apache-2.0
 """
-build_and_gate_w46_live_findings_fix.py -- 100% Pure Offline (NO_LOCK) Master
+build_and_gate_w46_live_findings_fix.py -- 100% Pure Offline (offline) Master
 Build, Pack, 3-Mode Sanitizer Stress, Shell/mksh R59/Poisoned-PATH, Manifest
 Compatibility, Hygiene & Upstream-Readonly Verification Suite for
 W46-LIVE-FINDINGS-FIX (10/10 Standby + Conn Live Findings Closure).
@@ -796,7 +796,7 @@ def write_merge_items_and_validate_compat(ril_rep: dict, uwb_rep: dict, sh_rep: 
         "generated_at": "2026-11-27T11:00:00+08:00",
         "task_id": "W46-LIVE-FINDINGS-FIX",
         "owner_worker": "w46-live-findings-fix",
-        "mode": "OFFLINE_NO_LOCK_ALL_10_FINDINGS_CLOSED",
+        "mode": "OFFLINE_ALL_CHECKS_PASSED",
         "sceneboard_policy": "KEEP_STOCK_SCENEBOARD",
         "stock_sceneboard_sha256_anchor": "daaa41c5f890af7fc853ba784aad0478822c448dd0bc645b29168fdbba6faee0",
         "selinux_new_domains": 0,
@@ -936,7 +936,7 @@ def write_merge_items_and_validate_compat(ril_rep: dict, uwb_rep: dict, sh_rep: 
             },
         ],
         "invariants_preserved": [
-            "NO_LOCK_PURE_OFFLINE",
+            "PURE_OFFLINE",
             "KEEP_STOCK_SCENEBOARD",
             "ZERO_NEW_SELINUX_DOMAINS",
             "ZERO_SUPER_IMPACT_FOR_UWB_FW_EROFS",

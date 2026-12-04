@@ -1,11 +1,11 @@
 /* SPDX-License-Identifier: Apache-2.0
- * dijun_typec_audio_router.c - Wave 4.9B + Post-Wave 4.8 Type-C Wired Headset (fsa4480/hl5281 Analog +
+ * dijun_typec_audio_router.c - + Type-C Wired Headset (fsa4480/hl5281 Analog +
  * CTIA/OMTP detection + non-exclusive event9 KEY_MEDIA(226)->uinput KEY_PLAYPAUSE(164) forwarding +
  * 15ms zero-pop pre-route mute handshake), External USB Audio Class DAC/ADC Bit-Perfect capability
  * probe, 6-field HDF Audio PNP state publisher, and DisplayPort DP-1 (MI2S0) Auto-Probe, Policy
  * Arbitration & HPD Debounce Switcher for dijun_sidecar_bridge.
  *
- * Wave 4.9B Hard Invariants:
+ * Hard Invariants:
  *   - BUG-USB-2A: Publishes complete PnP state (output + input has_mic + card_idx) consumed by
  *     libhdi_audio_pnp_server.z.so to emit .115 6-field semicolon strings for analog (3/4) & USB (22).
  *   - BUG-USB-2B: STRICTLY ZERO writes to /sys/class/typec/port0/data_role and ZERO vbus=1 early-return,

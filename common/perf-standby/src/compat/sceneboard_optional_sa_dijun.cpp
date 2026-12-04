@@ -1,6 +1,6 @@
 /* SPDX-License-Identifier: Apache-2.0 */
 /*
- * sceneboard_optional_sa_dijun.cpp -- Wave 4.6 P1 KEEP_STOCK_SCENEBOARD Adapter
+ * sceneboard_optional_sa_dijun.cpp -- P1 KEEP_STOCK_SCENEBOARD Adapter
  *
  * Strict KEEP_STOCK_SCENEBOARD policy:
  *   - Zero modifications to stock /system/app/SceneBoard/SceneBoard.hap (daaa41c5...).

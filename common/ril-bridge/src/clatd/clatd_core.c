@@ -1,5 +1,5 @@
 /* SPDX-License-Identifier: Apache-2.0
- * clatd_core.c - Wave 4.9B Track 5 Stateless 464XLAT (RFC 6877 / RFC 7915 / RFC 7050) Core Engine
+ * clatd_core.c - Track 5 Stateless 464XLAT (RFC 6877 / RFC 7915 / RFC 7050) Core Engine
  */
 #define _GNU_SOURCE
 #include "clatd_core.h"

@@ -1,6 +1,6 @@
 /* SPDX-License-Identifier: Apache-2.0
  * test_postw48_bt_grandslam.c - 3-mode (Normal / ASan+UBSan+LSan / TSan) verification suite for
- * Post-Wave 4.8 Pillar 2: Wireless Lossless BT Grand Slam (LHDC V5 + L2HC + LDAC + LC3 + AAC + SBC),
+ * Pillar 2: Wireless Lossless BT Grand Slam (LHDC V5 + L2HC + LDAC + LC3 + AAC + SBC),
  * HiResBt 0x053A/0x4C35 AVDTP negotiation, RFC 3550 RTP packetizer, ABR step engine,
  * OpenHarmony bluetooth_service LHDC V5 plugin adapter over audio.v1 with mock_lhdcv5.so,
  * IN_CALL preemption fallback, and 8-thread TSan concurrency.

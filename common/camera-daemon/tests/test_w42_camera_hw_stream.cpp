@@ -1,5 +1,5 @@
 /* SPDX-License-Identifier: Apache-2.0
- * Wave 4.2 Issue #14 Hardware Stream Stability, Zero-Colorbar Auto-Recovery,
+ * Issue #14 Hardware Stream Stability, Zero-Colorbar Auto-Recovery,
  * Portrait (0x8002) 60x Mode-Switch State Machine, Prelaunch & Front Wide Alias Suite.
  */
 

@@ -12,7 +12,7 @@
  *      内核试算与毫秒级无缝回退 COMPOSITION_CLIENT（支持 dpu_overlay.conf 动态策略）。
  *   2. Type-C DisplayPort (DP-1) 4K60 第二屏幕 Netlink UEvent 热插拔、EDID 读取与双 CRTC 独立原子提交。
  *   3. 10-bit 广色域（AB30/AR30/P010）+ Peak HDR 静态/动态元数据管线。
- *   4. 100% 保留 Wave 3.4 F1 RS 重连自愈、永不运行期关闭 card0、零 abort/assert/exit/emutls/fchmod。
+ *   4. 100% 保留 F1 RS 重连自愈、永不运行期关闭 card0、零 abort/assert/exit/emutls/fchmod。
  */
 #include <algorithm>
 #include <atomic>
@@ -281,7 +281,7 @@ struct VdiState {
 	int hpdNetlinkFd;
 	pthread_t hpdThread;
 
-	/* Wave 4.7 LTPO Phase B 异步自刷新工作器控制字段，锁序：state.lock -> state.ltpoLock */
+	/* LTPO Phase B 异步自刷新工作器控制字段，锁序：state.lock -> state.ltpoLock */
 	std::mutex ltpoLock;
 	std::condition_variable ltpoInFlightCv;
 	bool ltpoThreadStarted;
@@ -898,7 +898,7 @@ void SyncVsyncKmsSnapshotLocked(VdiState &state)
 	SignalEventFd(ctrlFd);
 }
 
-/* Wave 3.4 F1：新 RS 重连时复位前任遗留的 VSync 状态与回调指针，遵守 state.lock -> vsyncLock 锁序。 */
+/* F1：新 RS 重连时复位前任遗留的 VSync 状态与回调指针，遵守 state.lock -> vsyncLock 锁序。 */
 int ResetVsyncForReconnectLocked(VdiState &state, PendingVBlankRelease outReleases[kMaxDisplays])
 {
 	int prevVsync = 0;
@@ -962,7 +962,7 @@ void *VsyncLoop(void *)
 	uint64_t latticeSeq = 0;
 	uint32_t hwEventLogCount = 0;
 
-	/* Wave 4.2-P1: 温和提升 VSync 线程优先级，降低高负载下 120Hz VBlank 调度抖动 */
+	/* baseline-P1: 温和提升 VSync 线程优先级，降低高负载下 120Hz VBlank 调度抖动 */
 	(void)setpriority(PRIO_PROCESS, 0, -10);
 
 	for (;;) {
@@ -1278,7 +1278,7 @@ void *VsyncLoop(void *)
 			}
 
 			/*
-			 * Wave 4.2-P1: 收到硬件 VBlank 后、调用跨进程同步 cb[d]() 之前，
+			 * baseline-P1: 收到硬件 VBlank 后、调用跨进程同步 cb[d]() 之前，
 			 * 立即无锁预排队下一次硬件 VBlank (<2us)，避免高负载下 Binder IPC
 			 * 耗时超过 8.29ms 导致 120Hz 丢帧引发 VSync UpdatePeriodLocked 报错。
 			 */
@@ -1768,7 +1768,7 @@ void StopDpHpdWorker(void)
 	}
 }
 
-/* ---------- Wave 4.7 LTPO Phase B 异步 DDIC 自刷新工作器与 32ms 熔断协同 ---------- */
+/* ---------- LTPO Phase B 异步 DDIC 自刷新工作器与 32ms 熔断协同 ---------- */
 
 void SignalLtpoWake(VdiState &state)
 {
@@ -3168,7 +3168,7 @@ int32_t GetDisplayCapability(uint32_t devId, DisplayCapability &info)
 		if (devId == 0) {
 			info.name = "dijun-xring-dsi";
 			/*
-			 * Wave 4.2 (#03): .115 libcomposer.z.so (HdiDeviceImpl::GetScreenCapability @ 0xbd0c)
+			 * (#03): .115 libcomposer.z.so (HdiDeviceImpl::GetScreenCapability @ 0xbd0c)
 			 * copies HDI DisplayCapability.type 1:1 into GraphicDisplayCapability.type.
 			 * In .115 librender_service.z.so (CapabilityTypeDump @ 0x655618, table @ 0x7a9970):
 			 *   0 = DISP_INTF_UNKNOW, 1 = DISP_INTF_HDMI, 2 = DISP_INTF_LCD (built-in panel),

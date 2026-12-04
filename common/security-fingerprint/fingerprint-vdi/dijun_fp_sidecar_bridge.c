@@ -1,5 +1,5 @@
 /* SPDX-License-Identifier: Apache-2.0
- * dijun_fp_sidecar_bridge.c - Wave 4.4 Goodix Ultrasonic Fingerprint Sidecar Bridge
+ * dijun_fp_sidecar_bridge.c - Goodix Ultrasonic Fingerprint Sidecar Bridge
  *
  * Security-Hardened Biometric Bridge (P0-1 Root-Cause Eradication + W44 mfp-daemon Engine 1):
  *   1. Completely eradicates software HMAC ridge derivation (derive_hw_acoustic_sample_id &
@@ -161,7 +161,7 @@ struct dijun_fp_bridge {
     uint64_t last_hw_reprobe_ms;
     uint32_t reprobe_cooldown_ms;
 
-    /* Post-Wave 4.8 dual-mode blind unlock / power-save & anti-replay ring */
+    /* dual-mode blind unlock / power-save & anti-replay ring */
     char     fp_mode_conf_path[192];
     char     battery_cap_path[192];
     int32_t  low_bat_cutoff_pct;

@@ -3,7 +3,7 @@
  * dijun_vpu_ipc_server.c - Layer B Sidecar Bionic VPU V2 Daemon
  *                          (/vendor/bin/dijun_vpu_bridge)
  *
- * Task: W44-VPU-V2-IMPL (100% pure offline NO_LOCK)
+ * Task: W44-VPU-V2-IMPL (offline build)
  *
  * Architecture (SPEC §1, §4, §6):
  *   1. Strict separation from Layer A (`libdijun_vpu_hw_core`): handles ONLY

@@ -4,18 +4,22 @@ on:
   push:
     branches: ["main"]
   pull_request:
+  workflow_dispatch:
 
 permissions:
   contents: read
 
 jobs:
+  hygiene:
+    uses: UniOHOS/.github/.github/workflows/reusable-hygiene-gate.yml@main
+
   verify:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
         with:
           fetch-depth: 0
-      - name: Run Hygiene & DCO Gate
+      - name: Run Local Hygiene Check
         run: python3 scripts/check_hygiene.py
       - name: Verify Python & Shell Script Syntax
         run: |

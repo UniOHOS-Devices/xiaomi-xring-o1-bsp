@@ -1,8 +1,8 @@
 /* SPDX-License-Identifier: Apache-2.0
- * fingerprint_auth_vdi_2_0.cpp - Wave 4.3 Pure OHOS musl VDI
+ * fingerprint_auth_vdi_2_0.cpp - Pure OHOS musl VDI
  * Target: /vendor/lib64/libfingerprint_auth_interface_service_2.0.z.so
  *
- * Security-Hardened Biometric VDI (Wave 4.3 P0-1 + P1-5):
+ * Security-Hardened Biometric VDI (P0-1 + P1-5):
  *   - Defense-in-depth HardwareAuthToken gate: rejects any OnResult(0) whose
  *     template_id == 0, version != 0, hmac is all-zero, or hmac carries a failure tag.
  *   - Strips synthetic sample_id injection from extraInfo: Enroll/Authenticate/Identify

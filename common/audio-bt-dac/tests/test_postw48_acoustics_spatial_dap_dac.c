@@ -1,6 +1,6 @@
 /* SPDX-License-Identifier: Apache-2.0
  * test_postw48_acoustics_spatial_dap_dac.c - Comprehensive 3-mode (Normal / ASan+UBSan+LSan / TSan)
- * offline verification suite for Post-Wave 4.8 Pillar 1 (Full-Power Dual-Speaker Acoustics,
+ * offline verification suite for Pillar 1 (Full-Power Dual-Speaker Acoustics,
  * 200% Outdoor Vocal Boost, Landscape 180-deg Pre-Crossover L/R Swap, Original/SpatialDap Dual Engine),
  * Pillar 3 (Zero-Pop 15ms Mute-Ramp & External USB DAC Bit-Perfect 44.1..384kHz + DoP DSD64/128),
  * Track D ADSP silent incall-rec (pcmC0D15c) compatibility, and Audio VDI end-to-end IPC.

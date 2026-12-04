@@ -1,7 +1,7 @@
 /* SPDX-License-Identifier: MIT */
 /*
  * Pure Read-Only Battery sysfs parser for dijun (XRING O1).
- * Fixes Wave 3.5 hilog telemetry anomalies:
+ * Fixes hilog telemetry anomalies:
  *   - pluggedMaxCurrent == 0 -> multi-path USB/wireless fallback + 500000 uA SDP floor
  *   - pluggedMaxVoltage == 4980 (mV) -> auto-scaled to uV (4980000)
  *   - curAverage == 175 (mA) vs currNow == -177000 (uA) -> unit normalization + curNow fallback

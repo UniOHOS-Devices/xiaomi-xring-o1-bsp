@@ -1025,7 +1025,7 @@ void DijunHald8ColorLutPipeline::RefreshRuntimeConfigLocked()
 
     if (!chosen) {
         if (!has_ipc_override_) {
-            /* Default Post-Wave 4.8 policy: Authentic Hald8Color Natural ON by default */
+            /* Default policy: Authentic Hald8Color Natural ON by default */
             global_enabled_ = 1u;
             default_style_ = DIJUN_HALD8_COLOR_STYLE_NATURAL;
         }

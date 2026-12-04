@@ -1,5 +1,5 @@
 /* SPDX-License-Identifier: Apache-2.0
- * Wave 4.1 R5-P1 500-Round Camera Extreme Stress & Fault-Injection Suite:
+ * R5-P1 500-Round Camera Extreme Stress & Fault-Injection Suite:
  *   T1: 500 rounds of millisecond fast switching across 20 modes
  *       (PHOTO -> 4K60 VIDEO -> PORTRAIT -> PRO -> NIGHT -> MACRO -> FRONT 1080p30)
  *       + concurrent UpdateSettings / Capture / CancelCapture thread safety (TSan).

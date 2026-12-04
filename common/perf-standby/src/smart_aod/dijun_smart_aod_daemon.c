@@ -97,7 +97,7 @@ static int read_small_text_daemon(const char *path, char *buf, size_t cap)
     return (int)n;
 }
 
-/* Wave 4.9B AOD-BUG-05: Sample ALS (ambient_lux) & Proximity (prox_near) from
+/* AOD-BUG-05: Sample ALS (ambient_lux) & Proximity (prox_near) from
  * IIO / sysfs sensors or <vendor_dir>/sensor_als_prox.state and update core env. */
 static void refresh_als_and_proximity(smart_aod_ctx_t *ctx)
 {

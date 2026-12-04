@@ -2,7 +2,7 @@
 /* ============================================================================
  * test_w45_npu_v2_suite.c - Host Normal (-O2) + ASan/UBSan/LSan + TSan Gate Suite
  *
- * Task: W45-NPU-FULL-R3 (Round 3 Hotfix, 100% pure offline NO_LOCK)
+ * Task: W45-NPU-FULL-R3 (offline build)
  *
  * Verifies all Tier 2 XRING O1 NPU v2 + Round 2/3 Hotfix requirements:
  *   0. R2 Bug #1 & R3 Bug #3 Anti-Regression Assertions:

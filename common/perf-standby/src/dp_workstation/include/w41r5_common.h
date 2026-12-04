@@ -1,6 +1,6 @@
 /* SPDX-License-Identifier: Apache-2.0
  * w41r5_common.h - Shared thread-safe primitives, CRC32/SHA256, EROFS loop mounter,
- * and strict storage/device redline guards for Wave 4.1 R5 Debian Workstation.
+ * and strict storage/device redline guards for Debian Workstation.
  *
  * Hard safety invariants:
  *   - ZERO abort(), __assert_fail(), fchmod(), chmod(), emutls

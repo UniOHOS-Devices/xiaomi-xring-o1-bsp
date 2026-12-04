@@ -1,7 +1,7 @@
 #!/system/bin/sh
 # SPDX-License-Identifier: Apache-2.0
 # w44_activate_typec_fastchg.sh - Pure POSIX runtime activation & safe rollback script
-# for Wave 4.4 Type-C & Full-Stack Charging (zero external text utilities).
+# for Type-C & Full-Stack Charging (zero external text utilities).
 
 set -eu
 

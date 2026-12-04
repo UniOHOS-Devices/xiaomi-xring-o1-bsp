@@ -1,6 +1,6 @@
 /* SPDX-License-Identifier: Apache-2.0 */
 /*
- * Wave 4.9B Track 1 Host Unit Test Suite (Normal / ASan+UBSan+LSan / TSan):
+ * Track 1 Host Unit Test Suite (Normal / ASan+UBSan+LSan / TSan):
  *   1. OS4 mapper.xring.so stride alignment:
  *      - RGB_888 (13) -> LCM(64, 3) = 192B (64px) integer stride (BUF-BUG-01)
  *      - RGB 1/2/4/8 Bpp (ALPHA_8=10, RGB_565=3, RGBA_8888=12, RGBA_FP16=39) -> 64B

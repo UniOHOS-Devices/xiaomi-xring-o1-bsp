@@ -5,7 +5,7 @@ build_and_gate_w44_vpu_v2.py - Master 2-Round (R1 == R2) Deterministic ARM64 Bui
 Decoupled Hardware Core Zero-Socket Auditor, ELF Contract Gate, Poisoned-PATH POSIX
 Script Gate, Host ASan+UBSan+LSan & TSan Verification Runner, and Hygiene Auditor.
 
-Task: W44-VPU-V2-HOTFIX-R7 (VPU-V2-FULL-THROTTLE, 100% pure offline NO_LOCK)
+Task: W44-VPU-V2-HOTFIX-R7 (offline build)
 Invoke with: PYTHONDONTWRITEBYTECODE=1 python3 -B tools/build_and_gate_w44_vpu_v2.py
 """
 

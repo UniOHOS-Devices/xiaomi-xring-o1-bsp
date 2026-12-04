@@ -3,7 +3,7 @@
  * dijun_sensor_bridge.cpp — Cross-runtime SOCK_SEQPACKET Sensor Bridge Server
  *   (/vendor/bin/dijun_sensor_bridge, Bionic [vendor] PIE + host ASan/UBSan test target).
  *
- * Wave 3.3 (2026-11-20):
+ * (2026-11-20):
  *   1. Fixed ID 260/261 collision: PEDOMETER_DETECTION=265, PEDOMETER=266,
  *      MAGNETIC_FIELD_UNCALIBRATED=261 (strictly matching .115 libsensor_service.z.so).
  *   2. Expanded catalog from 9 -> 22 sensors covering all XRING SensorHub fusion &
@@ -104,7 +104,7 @@ constexpr float kBoledOcclExitRatio     = 0.74f;    /* >=74% of leakage baseline
 constexpr float kOcclusionScale         = 0.12f;    /* Occlusion attenuation scale */
 constexpr float kOcclusionMaxLux        = 2.0f;     /* Occlusion dark cap */
 
-/* Wave 4.3 P1-3: Continuous-zero front stall handover + OLED backlight calibration + Torch exclusion */
+/* P1-3: Continuous-zero front stall handover + OLED backlight calibration + Torch exclusion */
 constexpr int64_t kAlsFrontStallHandoverNs = 2000000000LL; /* 2.0s continuous 0 -> BackLight/Boled handover */
 constexpr int64_t kBacklightCacheTtlNs     = 80000000LL;   /* 80ms backlight sysfs cache */
 constexpr int64_t kTorchPollTtlNs          = 50000000LL;   /* 50ms torch state cache */
@@ -118,7 +118,7 @@ constexpr const char *kDefaultTorchStatePath   = "/data/vendor/torch_state";
 constexpr const char *kDefaultTorchDiagLogPath = "/data/vendor/torch_diag.log";
 constexpr const char *kDefaultBaroAltPath      = "/data/vendor/gnss/baro_alt_m.txt";
 
-/* Post-Wave 4.8 Topic 10 360-degree C1 continuous Dual-ALS contract:
+/* 360-degree C1 continuous Dual-ALS contract:
  * Front under-display TCS3720 + LightBoled (33171111) fuse continuously across [0..70000] lux;
  * Rear sip2326lr1n (33171055/33171085) provides C1-smooth one-way backlight assist starting from
  * indoor window/lamp backlighting (backLux >= 8.0 lux && backLux >= 2.5 * frontLux). */
@@ -136,7 +136,7 @@ constexpr float kAlsSmoothTauOcclMs      = 65.0f;   /* Occlusion rapid darken ti
 constexpr float kAlsMaxLogStepPer50Ms    = 1.30f;   /* Brighten max log step per 50ms */
 constexpr float kAlsMaxDownLogStepPer50Ms = 0.45f;  /* Darken smooth log step per 50ms */
 
-/* lsm6dsvq320x 200Hz Wave 3.8 R4 Back-Tap detector (morphology + pre/post motion silence):
+/* lsm6dsvq320x 200Hz Back-Tap detector (morphology + pre/post motion silence):
  *   1. Pre-150ms & Post-80ms strict freeze: |gyro| > 0.85 rad/s OR gravity tilt > 12 deg -> 100% freeze
  *   2. Crisp impulse morphology: HPF Z peak >= 5.2 m/s^2, FWHM <= 25.0 ms, Z-energy >= 68%, kurtosis >= 4.2
  *   3. Exact cadence: NO [75ms, 112ms) blind spot; inter-peak [115ms, 420ms], 260ms double/triple window, 1200ms cooldown */
@@ -260,7 +260,7 @@ struct AlsAuxHandles {
     int64_t primary_last_mono_ns = 0LL;
     float primary_last_lux = 0.0f;
     int64_t primary_last_nonzero_mono_ns = 0LL;
-    /* Wave 4.3 P1-3: sliding-window front stall handover (replaces permanent latch) */
+    /* P1-3: sliding-window front stall handover (replaces permanent latch) */
     int64_t front_calib_last_nonzero_mono_ns = 0LL;
     int64_t front_calib_zero_since_mono_ns = 0LL;
     bool front_handover_logged = false;
@@ -2303,7 +2303,7 @@ public:
                               ? CalibrateFrontUnderDisplayLux(front_raw_lux)
                               : front_raw_lux;
 
-        /* 3. Post-Wave 4.8 Topic 10 C1-continuous full-span LightBoled + 360 Dual-ALS fusion:
+        /* 3. C1-continuous full-span LightBoled + 360 Dual-ALS fusion:
          *    - Eliminates the [0.01, 1200) lux LightBoled deadzone: whenever calibrated front is alive
          *      (>= 0.01 lux) and OLED-compensated LightBoled (safe_boled_lux) reads higher ambient light,
          *      C1-smoothly blend safe_boled_lux across indoor -> outdoor [0..70,000] lux!
@@ -2656,7 +2656,7 @@ public:
      * and 0xd0f0c -> 0xdf890 (UpdateMultipleLuxBuffer):
      *   - Checks event->sensorTypeId == 14 (0xe) and event->dataLen >= 11 (cmp w3, #0xb)
      *   - Loads float s8 from [event->data + 0x28] (values[10], byte offset 40!) as backLux.
-     *   - Wave 3.8 R4 Front-Dominant Contract:
+     *   - Front-Dominant Contract:
      *     Under normal indoor/outdoor scenes (raw_back <= 350 lux OR raw_back <= 4 * front_lux),
      *     values[10] strictly tracks calibrated front_lux so .115 UpdateMultipleLuxBuffer never
      *     inverts front/back weighting. Only genuine strong backlight (back > 350 && back > 4*front)
@@ -4996,7 +4996,7 @@ private:
                     if (s == nullptr || req.sampling_ns < 0) {
                         st = -EINVAL;
                     } else {
-                        /* Clamp strictly to per-sensor min_delay_ns (fixing Wave 3.2 1ms bug) */
+                        /* Clamp strictly to per-sensor min_delay_ns (fixing 1ms bug) */
                         int64_t min_ns = s->meta.min_delay_ns > 0 ? s->meta.min_delay_ns : 1000000LL;
                         int64_t default_ns = min_ns > 20000000LL ? min_ns : 20000000LL;
                         eff_ns = req.sampling_ns > 0 ? req.sampling_ns : default_ns;

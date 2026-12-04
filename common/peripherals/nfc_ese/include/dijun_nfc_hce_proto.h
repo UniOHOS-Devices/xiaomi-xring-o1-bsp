@@ -1,8 +1,8 @@
 /* SPDX-License-Identifier: Apache-2.0
- * dijun_nfc_hce_proto.h - Post-Wave 4.8 Dual-Layer NFC (On-Host HCE/NDEF/Access Card +
+ * dijun_nfc_hce_proto.h - Dual-Layer NFC (On-Host HCE/NDEF/Access Card +
  * Off-Host eSE Screen-Off Transit) and eSE Container TSMClient Sidecar wire protocol.
  *
- * 100% backward-compatible with S4D-PERIPH-R5 and Wave 3.8 dijun_nfc_hce_proto.h.
+ * 100% backward-compatible with S4D-PERIPH-R5 and dijun_nfc_hce_proto.h.
  */
 #ifndef DIJUN_NFC_HCE_PROTO_H
 #define DIJUN_NFC_HCE_PROTO_H
@@ -144,11 +144,11 @@ enum dijun_nfc_msg_type {
     DIJUN_NFC_MSG_FACTORY_RESET      = 12,
     DIJUN_NFC_MSG_DISC_SHUTDOWN      = 13,
     DIJUN_NFC_MSG_GET_CONFIG         = 14,
-    /* Wave 3.8 HCE + eSE extensions (fully backward compatible) */
+    /* HCE + eSE extensions (fully backward compatible) */
     DIJUN_NFC_MSG_SET_HCE_CONFIG     = 15,
     DIJUN_NFC_MSG_GET_HCE_STATE      = 16,
     DIJUN_NFC_MSG_ESE_POWER_CTL      = 17,
-    /* Post-Wave 4.8 Dual-Layer Routing & Access Card Vault extensions */
+    /* Dual-Layer Routing & Access Card Vault extensions */
     DIJUN_NFC_MSG_SELECT_ACCESS_CARD = 18,
     DIJUN_NFC_MSG_LOAD_DUAL_ROUTE    = 19,
     DIJUN_NFC_MSG_GET_ACCESS_VAULT   = 20,
@@ -189,7 +189,7 @@ struct __attribute__((packed)) dijun_nfc_hce_state_snap {
     uint32_t hce_apdu_rx_count;
     uint32_t hce_apdu_tx_count;
     uint32_t reader_ntf_count;
-    /* Post-Wave 4.8 dual-layer telemetry suffix */
+    /* dual-layer telemetry suffix */
     uint8_t  ese_route_count;
     uint8_t  active_access_card;
     uint8_t  access_card_count;

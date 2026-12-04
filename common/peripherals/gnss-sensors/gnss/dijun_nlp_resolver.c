@@ -1,5 +1,5 @@
 /* SPDX-License-Identifier: Apache-2.0
- * dijun_nlp_resolver.c - Wave 4.9B Track 5 Zero-Container Four-Tier Native Location Resolver
+ * dijun_nlp_resolver.c - Track 5 Zero-Container Four-Tier Native Location Resolver
  *
  *   - Default allow_container_assist = 0 (false): zero AnCo / Android container dependency.
  *   - Read-only nl80211 NL80211_CMD_GET_SCAN first (zero TRIGGER_SCAN storm) + 4096-entry O(1)

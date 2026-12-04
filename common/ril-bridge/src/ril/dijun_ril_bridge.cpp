@@ -4269,7 +4269,7 @@ public:
                 return hub_->SendResp(client_fd, req_hdr.seq_id, req_hdr.opcode, 0, &eb, sizeof(eb));
             }
             if (dev_type == 4) {
-                /* Post-Wave 4.8: Exit-elevator / screen-on fast <=3s 5G NR re-camp pulse */
+                /* Post-Exit-elevator / screen-on fast <=3s 5G NR re-camp pulse */
                 drop_pending(serial);
                 int64_t t0 = monotonic_ms();
                 pthread_mutex_lock(&mu_);
@@ -4293,7 +4293,7 @@ public:
                 return hub_->SendResp(client_fd, req_hdr.seq_id, req_hdr.opcode, 0, &eb, sizeof(eb));
             }
             if (dev_type == 5) {
-                /* Post-Wave 4.8: Screen-off stationary deadzone exponential backoff (10->20->40->80->160->300s) */
+                /* Post-Screen-off stationary deadzone exponential backoff (10->20->40->80->160->300s) */
                 drop_pending(serial);
                 pthread_mutex_lock(&mu_);
                 if (dev_on != 0) {
@@ -7079,7 +7079,7 @@ private:
                                  ps.slot, m.sim_state, m.sim_type, gsm_idx, strlen(sel_aid), iccid_swapped ? 1 : 0);
                     }
 
-                    /* Post-Wave 4.8 SIM Hot-Plug Zero-Reboot Recovery:
+                    /* SIM Hot-Plug Zero-Reboot Recovery:
                      * If a different SIM card (new ICCID) is hot-swapped into the slot without
                      * an intermediate SIM_ABSENT window, purge stale AID/IMSI/PDP/IMS state first. */
                     if (iccid_swapped && m.sim_state == kSimReady) {
@@ -7096,7 +7096,7 @@ private:
                         pthread_mutex_unlock(&mu_);
                     }
 
-                    /* Wave 3.7 R3 Dual-SIM: Once SIM READY (OHOS 1) is confirmed on slot0 OR slot1,
+                    /* Dual-SIM: Once SIM READY (OHOS 1) is confirmed on slot0 OR slot1,
                      * activate UICC applications, radio power, data profiles, reg poll, and IMS! */
                     if (m.sim_state == kSimNotInserted) {
                         handle_slot_sim_absent_cleanup(ps.slot);

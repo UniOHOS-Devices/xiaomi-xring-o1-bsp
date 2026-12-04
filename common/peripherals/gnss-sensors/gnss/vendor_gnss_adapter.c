@@ -1,8 +1,7 @@
 /* SPDX-License-Identifier: Apache-2.0
- * vendor_gnss_adapter.c - Wave 4.3 P1-2 Pure OHOS musl /vendor/lib64/hw/vendorGnssAdapter.so
+ * vendor_gnss_adapter.c - P1-2 Pure OHOS musl /vendor/lib64/hw/vendorGnssAdapter.so
  *
- * Fixes vs Wave 4.1 R5:
- *   1. Verified .115 libgnss_interface_service_2.0.z.so:0x8750 (EnableGnssMeasurement):
+ * Fixes vs *   1. Verified .115 libgnss_interface_service_2.0.z.so:0x8750 (EnableGnssMeasurement):
  *      checks `tbz w0, #0x0` (boolean true=1), NOT 0! Returning 1 fixes
  *      `EnableGnssMeasurement_ failed, error code is -1` without ever blocking StartGnss.
  *   2. Persistent session state (`want_started`, `want_meas`): automatically replays

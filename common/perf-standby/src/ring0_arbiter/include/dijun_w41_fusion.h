@@ -1,5 +1,5 @@
 /* SPDX-License-Identifier: Apache-2.0
- * dijun_w41_fusion.h - Public C11 interfaces for all 5 Wave 4.1 Hyper-Convergence modules.
+ * dijun_w41_fusion.h - Public C11 interfaces for all 5 Hyper-Convergence modules.
  */
 #ifndef DIJUN_W41_FUSION_H
 #define DIJUN_W41_FUSION_H

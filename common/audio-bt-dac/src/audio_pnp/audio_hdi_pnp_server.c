@@ -1,5 +1,5 @@
 /* SPDX-License-Identifier: Apache-2.0
- * audio_hdi_pnp_server.c - Wave 4.9B Pure-OHOS-musl HDF Audio PNP Driver
+ * audio_hdi_pnp_server.c - Pure-OHOS-musl HDF Audio PNP Driver
  * Target: /vendor/lib64/libhdi_audio_pnp_server.z.so (loaded inside audio_host)
  *
  * Disassembly-verified against HarmonyOS 207.0.0.115 libaudio_policy_service.z.so

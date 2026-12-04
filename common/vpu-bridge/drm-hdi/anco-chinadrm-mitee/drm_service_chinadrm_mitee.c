@@ -1,5 +1,5 @@
 /* SPDX-License-Identifier: Apache-2.0
- * drm_service_chinadrm_mitee.c - Post-Wave 4.8 Container Android 17 (OS4.0.5.0)
+ * drm_service_chinadrm_mitee.c - Container Android 17 (OS4.0.5.0)
  * MiTEE ChinaDRM + ClearKey AIDL DRM V1 HAL Service
  * (/vendor/bin/hw/android.hardware.drm-service.chinadrm_mitee):
  *

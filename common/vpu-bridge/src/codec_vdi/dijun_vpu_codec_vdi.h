@@ -2,7 +2,7 @@
 /* ============================================================================
  * dijun_vpu_codec_vdi.h - Pure OHOS Musl VPU V2 Client + OpenMAX IL 1.1.2 ABI
  *
- * Task: W44-VPU-V2-IMPL (100% pure offline NO_LOCK)
+ * Task: W44-VPU-V2-IMPL (offline build)
  *
  * Upgraded from W43 for VPU-V2-FULL-THROTTLE:
  *   - 8K (8192x4320), 4K60 NV12/NV21/P010, AV1 (OMX_VIDEO_CodingAV1 = 10)

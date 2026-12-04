@@ -1,5 +1,5 @@
 /* SPDX-License-Identifier: Apache-2.0
- * dijun_fp_bridge_main.c - Entrypoint for Wave 4.4 Goodix Ultrasonic FP Sidecar Bridge
+ * dijun_fp_bridge_main.c - Entrypoint for Goodix Ultrasonic FP Sidecar Bridge
  */
 #ifndef _GNU_SOURCE
 #define _GNU_SOURCE

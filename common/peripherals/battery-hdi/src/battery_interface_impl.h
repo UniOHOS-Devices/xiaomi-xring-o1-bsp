@@ -1,6 +1,6 @@
 /* SPDX-License-Identifier: MIT */
 /*
- * Clean-room OHOS musl IBatteryInterface 2.0 (Strictly Read-Only Edition for S6).
+ * Independent OHOS musl IBatteryInterface 2.0 (Strictly Read-Only Edition for S6).
  * Matches .115 donor ABI:
  *   - SONAME: libbattery_interface_service_2.0.z.so
  *   - Factory: extern "C" IBatteryInterface *BatteryInterfaceImplGetInstance(void)

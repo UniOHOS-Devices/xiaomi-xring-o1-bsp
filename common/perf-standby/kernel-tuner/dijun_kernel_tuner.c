@@ -1,6 +1,6 @@
 /* SPDX-License-Identifier: Apache-2.0 */
 /*
- * dijun_kernel_tuner.c (v2.1.0-w43-addon — Wave 4.3 Addon #4)
+ * dijun_kernel_tuner.c (v2.1.0-w43-addon — Addon #4)
  *
  * Linux 6.18.32 Userspace Full-Stack System Tuner for Xiaomi 15S Pro (dijun / XRING O1):
  *  1. 8 GiB [lz4] ZRAM (honest algorithm selection for stock xr_zram.ko `[lzo-rle] lzo lz4`,
@@ -348,7 +348,7 @@ int dijun_setup_zram(const char *root, uint64_t disksize_bytes,
     char comp_buf[256] = {0};
     (void)read_trimmed(comp_p, comp_buf, sizeof(comp_buf));
     /*
-     * Wave 4.3 Addon #4: Stock xr_zram.ko on XRING O1 registers `[lzo-rle] lzo lz4`
+     * Addon #4: Stock xr_zram.ko on XRING O1 registers `[lzo-rle] lzo lz4`
      * (no zstd backend). Prefer low-latency `lz4` first (matching 8 GiB [lz4] ZRAM contract),
      * then `zstd` -> `lzo-rle` -> `lzo`, and report the exact active algorithm honestly.
      */

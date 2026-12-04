@@ -2,7 +2,7 @@
 /* ============================================================================
  * dijun_npu_proto.h - Sidecar <-> HMOS XRING O1 NPU v2 Runtime Protocol & ABI
  *
- * Task: W45-NPU-FULL-R2 (Round 2 Hotfix, 100% pure offline NO_LOCK)
+ * Task: W45-NPU-FULL-R2 (offline build)
  *
  * Silicon: VeriSilicon VIP9000 NanoQI MP6 (PID 0x1000002B, npu_subsys / hpc)
  * Kernel Drivers: rpmsg_ns -> virtio_rpmsg_bus -> xring-ocm -> hpc_mem ->

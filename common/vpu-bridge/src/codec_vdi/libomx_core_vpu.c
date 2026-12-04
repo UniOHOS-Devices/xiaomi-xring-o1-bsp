@@ -2,7 +2,7 @@
 /* ============================================================================
  * libomx_core_vpu.c - Pure OHOS Musl OpenMAX IL 1.1.2 Core & VPU V2 Component
  *
- * Task: W44-VPU-V2-IMPL (100% pure offline NO_LOCK)
+ * Task: W44-VPU-V2-IMPL (offline build)
  *
  * Implements `libOMX_Core.z.so` (and embedded into `libdijun_vpu_codec_vdi.z.so`):
  *   - Advertises 13 components including `OMX.dijun.video.decoder.av1` &

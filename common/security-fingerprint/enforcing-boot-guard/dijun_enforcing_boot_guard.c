@@ -1,5 +1,5 @@
 /* SPDX-License-Identifier: Apache-2.0
- * dijun_enforcing_boot_guard.c - Post-Wave 4.8 Cold-Boot SELinux Enforcing 90s Self-Rescue Watchdog
+ * dijun_enforcing_boot_guard.c - Cold-Boot SELinux Enforcing 90s Self-Rescue Watchdog
  *
  * Strictly zero fchmod(), zero abort(), zero __thread/emutls, zero system()/popen().
  */
@@ -309,7 +309,7 @@ static uint32_t capture_avc_log(const struct dijun_bg_cfg *cfg, const char *avc_
 
     char header[256];
     int hlen = snprintf(header, sizeof(header),
-                        "# Post-Wave 4.8 Enforcing Boot Guard AVC Rescue Dump\n"
+                        "# Enforcing Boot Guard AVC Rescue Dump\n"
                         "# version=%s avc_denied_count=%u\n",
                         DIJUN_BOOT_GUARD_VERSION, avc_cnt);
     if (hlen < 0) hlen = 0;

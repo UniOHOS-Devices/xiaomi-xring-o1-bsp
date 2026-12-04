@@ -1,7 +1,7 @@
 /* SPDX-License-Identifier: Apache-2.0
  * w44_fp_live_probe.cpp - Headless BRI=0 On-Device Security, Engine 1 & VDI Handshake Probe
  *
- * Wave 4.4 Goodix 3D Ultrasonic mfp-daemon Integration:
+ * Goodix 3D Ultrasonic mfp-daemon Integration:
  *   1. Verifies live Sidecar dijun_sec_fp_bridge (gatekeeper.v1 SO_PEERCRED + read-only PIN Property)
  *      and upgraded dijun_fp_sidecar_bridge (build_tag == w44-fp-mfp-aidl-failclosed-20261127,
  *      oled_hbm_spot == 0, P1-5 sensorInfo JSON udSensorCenterYInThousandth=890 / underScreenSensorLow).

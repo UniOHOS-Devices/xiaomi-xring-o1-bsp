@@ -1759,7 +1759,7 @@ void DijunCamServerCore::RouteZoomAndConfigureLocked(uint32_t requested_z100, bo
     uint32_t target_sid = base_sensor_id_;
     uint32_t rel_zoom = 100u;
 
-    /* Post-Wave 4.8 True SAT Multi-Sensor Zoom Routing + 2x/10x ISZ + Optical Parallax Handoff:
+    /* True SAT Multi-Sensor Zoom Routing + 2x/10x ISZ + Optical Parallax Handoff:
      *   0.50x..0.94x -> s5kjn1 ultra-wide (sensor 2, 14mm 0.6x native, hysteresis out at 0.98x)
      *   0.95x..4.79x -> ovx9100 main wide (sensor 0, 24mm 1.0x + 2.0x..4.79x 50MP 1:1 ISZ crop)
      *   >= 4.80x     -> semco_imx858 5x periscope tele (sensor 3, 120mm 5.0x + 10.0x..30x 50MP 1:1 ISZ, hysteresis down at 4.60x)
@@ -2899,7 +2899,7 @@ void DijunCamServerCore::HandleDpsProcess(int cfd, const struct dijun_sc_hdr40 &
         return;
     }
 
-    /* Post-Wave 4.8 Stage-2 MIVI 4-Frame Multi-Frame Temporal/HDR Refinement:
+    /* Stage-2 MIVI 4-Frame Multi-Frame Temporal/HDR Refinement:
      *   Frame 0 (EV0 base) + Frame 1 (EV0 temporal denoise) +
      *   Frame 2 (EV-1 highlight recovery) + Frame 3 (EV+1 shadow lift),
      *   streaming-accumulated into `hq` with bounded scratch memory. */

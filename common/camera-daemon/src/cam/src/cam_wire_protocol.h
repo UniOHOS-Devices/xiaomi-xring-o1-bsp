@@ -185,7 +185,7 @@ struct dijun_cam_frame_meta {
     uint8_t  npu_aiawb_gate;       /* 1 when non-blocking Fail-Safe NPU AI AWB gate open */
     uint8_t  bayer_cfa_pattern;    /* 0=BGGR, 1=GBRG, 2=GRBG, 3=RGGB */
     uint64_t ois_gyro_ts_ns;       /* Monotonic OIS gyro sync timestamp (ns) */
-    /* Post-Wave 4.8 SAT / ISZ / Hald8Color 3D LUT / 256B Stride telemetry appended at tail */
+    /* SAT / ISZ / Hald8Color 3D LUT / 256B Stride telemetry appended at tail */
     uint8_t  isz_mode;             /* enum dijun_cam_isz_mode (0=none, 1=2x_ovx9100, 2=10x_imx858) */
     uint8_t  sat_mode_active;      /* bit0=sat_node_ready, bit1=dual_standby_warm, bit2=parallax_smooth */
     uint8_t  applied_hald8_color_style;  /* 0..4 or 0xFF=bypass */
@@ -413,7 +413,7 @@ struct dijun_cam_dps_done_msg {
     uint32_t byte_size;
     uint32_t hq_checksum_fnv1a;
     char     image_id[32];
-    /* Post-Wave 4.8 MIVI multi-frame + Hald8Color LUT + JPEG HQ replacement fields */
+    /* MIVI multi-frame + Hald8Color LUT + JPEG HQ replacement fields */
     uint32_t row_stride;
     uint32_t hq_jpeg_bytes;
     uint8_t  mivi_merged_frames;

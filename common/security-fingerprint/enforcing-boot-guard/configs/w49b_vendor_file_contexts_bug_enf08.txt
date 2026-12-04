@@ -1,2 +1,2 @@
-# Wave 4.9B BUG-ENF-08 canonical /data/vendor/dijun file_contexts rule
+# BUG-ENF-08 canonical /data/vendor/dijun file_contexts rule
 /data/vendor/dijun(/.*)?                                         u:object_r:dijun_sidecar_data_file:s0

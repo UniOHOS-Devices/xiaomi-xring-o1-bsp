@@ -3,7 +3,7 @@
 #define DIJUN_HALD8_COLOR_LUT_PIPELINE_H
 
 /* ============================================================================
- * dijun Post-Wave 4.8 Authentic 4-Tier Hald8Color 3D LUT & Zero-Distortion Pipeline
+ * dijun Authentic 4-Tier Hald8Color 3D LUT & Zero-Distortion Pipeline
  *
  * Clean open-source implementation (-nostdlib++ safe, zero proprietary binary
  * assets embedded in source):

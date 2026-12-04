@@ -3771,7 +3771,7 @@ int Os4HalBridge::ConfigureStreamLocked(uint32_t sensor_id, uint32_t width, uint
         cfg_w = 4080u;
         if (cfg_h > 3072u) cfg_h = 3072u;
     }
-    /* Post-Wave 4.8 Front OV32B (cam=1) 256B-Stride Fix & 4K60 Unlock:
+    /* Front OV32B (cam=1) 256B-Stride Fix & 4K60 Unlock:
      * With 256B DMA row-stride alignment fixed across slot/daemon/copy paths, OV32B cleanly
      * supports 1920x1080@[30,60], 3840x2160@[30,60] (16:9 4K), and 3264x2448 (4:3 8MP/32MP binned);
      * non-standard 20:9 preview widths (e.g. 2336x1080 / 2400x1080) map cleanly onto 1920x1080,
@@ -4067,7 +4067,7 @@ int Os4HalBridge::EvaluateAndApplyAiAwbGuardLocked(uint32_t *out_gate)
     } else {
         const char *gpath = getenv("DIJUN_NPU_GATE_STATE_PATH");
         if (!gpath || !gpath[0]) gpath = "/data/vendor/dijun/npu_aiawb_gate.state";
-        /* Post-Wave 4.8 Default AI-AWB ON Policy:
+        /* Default AI-AWB ON Policy:
          * Default gate_file_ok = true when state file is '1' OR not yet materialized on /data;
          * writing '0' into npu_aiawb_gate.state explicitly closes the gate. */
         bool gate_file_ok = true;
@@ -4167,7 +4167,7 @@ void Os4HalBridge::ComputeParallaxAndIszLocked(uint32_t rel_z100)
     isz_active_mode_ = DIJUN_CAM_ISZ_NONE;
     memset(isz_crop_rect_50mp_, 0, sizeof(isz_crop_rect_50mp_));
 
-    /* Post-Wave 4.8 True In-Sensor Zoom (ISZ 1:1 50MP 8192x6144 Center Readout):
+    /* True In-Sensor Zoom (ISZ 1:1 50MP 8192x6144 Center Readout):
      *   - ovx9100 (sensor 0, 50MP): rel_z100 >= 200 (2.0x..4.99x) -> 4096x3072 1:1 crop
      *   - imx858  (sensor 3, 50MP 5x): rel_z100 >= 200 (10.0x..30.0x) -> 4096x3072 1:1 crop
      * Matches OS4 RCamControlSettings: iszThresholdZoomRange=2.0:19.9999:10.0:120, iszCameraRole=0x6 */
@@ -4222,7 +4222,7 @@ void Os4HalBridge::Apply3AToMetadataLocked(void *meta_ptr)
     int64_t frame_dur_ns = 33333333LL;
     int64_t max_exp_ns = 33333333LL;
 
-    /* Post-Wave 4.8: Rear 8K locked to [24,24]/[30,30]; Rear & Front OV32B 4K60/1080p60
+    /* Post-Rear 8K locked to [24,24]/[30,30]; Rear & Front OV32B 4K60/1080p60
      * locked to [60,60] (16.66ms) with 256B DMA stride fix! */
     if (intent == 3u) {
         if (is_front_sensor) {

@@ -1,8 +1,8 @@
 /* SPDX-License-Identifier: Apache-2.0
- * dijun_uwb_uci.c - Wave 4.9B NXP SR200 SPI + FiRa UCI 2.0 State Machine
+ * dijun_uwb_uci.c - NXP SR200 SPI + FiRa UCI 2.0 State Machine
  * ZERO fchmod(), ZERO abort(), ZERO emutls, ZERO fake firmware probes.
  *
- * Wave 4.9B Fixes:
+ * Fixes:
  *   1. BUG-UWB-3E: Cold power-up strictly pulses SR200_PWR_DISABLE(0) -> 10ms ->
  *      SR200_PWR_ENABLE(1) so SR200 reliably enters HBCI ROM bootloader.
  *   2. BUG-UWB-3E: Loads real SR200 firmware from /mnt/vendor/uwb_fw/libsr200t_fw.so

@@ -33,7 +33,7 @@ public:
     void Init(const struct dijun_os4_probe_cfg *hal_cfg, const char *jpeg_dump_dir);
     /* Binds/listens immediately in DEGRADED_SW, then probes OS4 HAL asynchronously after socket bind. */
     void InitAsync(const struct dijun_os4_probe_cfg *hal_cfg, const char *jpeg_dump_dir);
-    /* Post-Wave 4.8 R2 Isolated ISP Worker Architecture:
+    /* R2 Isolated ISP Worker Architecture:
      * Main arbiter parent NEVER dlopens librcam_rci_provider_wrapper.so; all OS4 RCI HAL
      * singletons & /dev/video0 fds run in an isolated xring_isp_worker subprocess. */
     void InitIsolatedWorker(

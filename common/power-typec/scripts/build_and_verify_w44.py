@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: Apache-2.0
-"""Pure offline deterministic build, sanitizer & ELF contract verifier for Wave 4.4 (Route B).
+"""Pure offline deterministic build, sanitizer & ELF contract verifier for (Route B).
 
 Targets in out/:
   1. dijung/out/dijun_typec_escape_hatch         (OHOS musl ARM64 PIE)
@@ -8,7 +8,7 @@ Targets in out/:
   3. out/dijun_pd_jeita_guard                    (OHOS musl ARM64 PIE, with --mode drp-daily)
   4. out/dijun_usb_udc_guard                     (Bionic static ARM64 v2)
 
-Zero device operations (100% NO_LOCK). Deterministic R1 == R2, ASan+UBSan+LSan, TSan,
+Zero device operations (100% offline). Deterministic R1 == R2, ASan+UBSan+LSan, TSan,
 ELF PAC+BTI / PAC_PLT=0 / autia1716=0 / emutls=0 / fchmod=0 / abort=0, plus poisoned-PATH POSIX checks.
 """
 from __future__ import annotations

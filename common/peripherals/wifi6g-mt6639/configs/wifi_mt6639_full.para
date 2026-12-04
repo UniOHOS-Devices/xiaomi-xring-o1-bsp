@@ -1,4 +1,4 @@
-# Wave 4.9B Track 5 MT6639 Wi-Fi 7 Triband (2.4/5/6GHz 320MHz 5764.8 Mbps, OS4 Zero-Atten TX, Dual-RF DBDC ap0 Coexist)
+# Track 5 MT6639 Wi-Fi 7 Triband (2.4/5/6GHz 320MHz 5764.8 Mbps, OS4 Zero-Atten TX, Dual-RF DBDC ap0 Coexist)
 ohos.boot.odm.conn.schiptype=mt6639
 const.wifi.country_code=US
 const.wifi.country_code.conf=0

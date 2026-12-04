@@ -1,6 +1,6 @@
 #!/bin/sh
 # SPDX-License-Identifier: Apache-2.0
-# Post-Wave 4.8 R2 Flagship Multi-Camera SAT/ISZ, Default NPU AI-AWB, 2-Stage DPS MIVI,
+# R2 Flagship Multi-Camera SAT/ISZ, Default NPU AI-AWB, 2-Stage DPS MIVI,
 # 4-Tier Hald8Color 3D LUT, 256B Stride Front 4K60, & Isolated ISP Worker CameraSessionArbiter Hotbind
 #
 # Redline & Safety Contract:

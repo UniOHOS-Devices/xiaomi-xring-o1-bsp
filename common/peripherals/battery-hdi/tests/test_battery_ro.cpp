@@ -182,7 +182,7 @@ int main(int argc, char** argv)
     assert(mroot_c != nullptr);
     std::string mock_root(mroot_c);
 
-    /* Case 1: Reproduce exact Wave 3.5 raw anomalies cleanly (all nodes chmod 0444 read-only!) */
+    /* Case 1: Reproduce exact raw anomalies cleanly (all nodes chmod 0444 read-only!) */
     write_node(mock_root, "sys/class/power_supply/battery/capacity", "100", 0444);
     write_node(mock_root, "sys/class/power_supply/battery/voltage_now", "4454000", 0444);
     write_node(mock_root, "sys/class/power_supply/battery/temp", "285", 0444);

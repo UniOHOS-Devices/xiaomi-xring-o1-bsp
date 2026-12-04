@@ -3,7 +3,7 @@
  * Connects to Bionic Sidecar /dev/unix/socket/dijun/audio.v1 via 24B SOCK_SEQPACKET
  * + SCM_RIGHTS (zero-copy memfd SPSC ring + eventfd).
  *
- * Post-Wave 4.8 Upgrades:
+ * Upgrades:
  *   - Unified single-stage speaker DSP ownership in Sidecar bridge (DIJUN_AUDIO_FLAG_BRIDGE_SINGLE_DSP)
  *     so zero double attenuation / zero double limiting occurs between VDI and Bridge.
  *   - Calibrated 15-step logarithmic HarmonyOS volume curve mapping.

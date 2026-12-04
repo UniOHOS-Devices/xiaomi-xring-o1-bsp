@@ -173,7 +173,7 @@ struct mock_state {
 	int mock_smart_aod_conf_present;
 	char mock_smart_aod_conf_text[256];
 
-	/* Wave 4.7 LTPO Phase B: perf_daemon.status + ltpo_phaseb.state + NONBLOCK fault injection */
+	/* LTPO Phase B: perf_daemon.status + ltpo_phaseb.state + NONBLOCK fault injection */
 	int perf_status_present;
 	uint64_t perf_status_age_ms;
 	char perf_status_text[512];

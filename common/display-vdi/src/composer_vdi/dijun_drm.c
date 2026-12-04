@@ -1227,7 +1227,7 @@ static int pick_mode(struct dijun_vdi *v, const struct drm_mode_modeinfo *modes,
 			if (modes[i].hdisplay == 0 || modes[i].vdisplay == 0)
 				continue;
 			/*
-			 * Wave 4.2 (#11), Wave 4.5 LTPO Phase A & Wave 4.7 LTPO Phase B:
+			 * (#11), LTPO Phase A & LTPO Phase B:
 			 * 1. 绝不向 HGM 暴露 hskew != 0 档位，防止 6s 同步冻屏；
 			 *    仅在内部 v->ddic_modes[] 缓存原始 DDIC 自刷新模式 (0xbc1e/0x5e0a/0x5e01/0x9e0a)
 			 *    供底层 Phase B 异步 NONBLOCK 工作器内部调度；
@@ -3815,7 +3815,7 @@ int dijun_vdi_set_mode(struct dijun_vdi *v, uint32_t mode_id)
 	now_ms = dijun_sys_now_ms();
 
 	/*
-	 * Wave 4.7 低亮度 PWM/IC 调光区红线 (o2s_phone_overlay.dts: 0x19b = 411):
+	 * 低亮度 PWM/IC 调光区红线 (o2s_phone_overlay.dts: 0x19b = 411):
 	 * 当物理背光 < 411 (或 BRI == 0) 且处于 ON 态时，禁止将硬件下切至 24Hz，
 	 * 自动改走 >= 60Hz 安全分频档（并退出任何 Phase B DDIC 态）。
 	 */
@@ -4488,7 +4488,7 @@ int dijun_vdi_aod_is_enabled(struct dijun_vdi *v)
 	return 0;
 }
 
-/* Wave 4.5 / Wave 4.9B +/-12x+/-16px even-aligned 1:1 zero-scale burn-in shift table */
+/* / +/-12x+/-16px even-aligned 1:1 zero-scale burn-in shift table */
 static const int8_t kAodShiftTable[8][2] = {
 	{  0,   0},
 	{  6,   8},
@@ -4501,7 +4501,7 @@ static const int8_t kAodShiftTable[8][2] = {
 };
 
 /*
- * Wave 4.5 SPEC §4.3: 公共 AOD 防烧屏像素漂移计算，同时覆盖 Client Buffer 与 Overlay 图层。
+ * SPEC §4.3: 公共 AOD 防烧屏像素漂移计算，同时覆盖 Client Buffer 与 Overlay 图层。
  * - 子矩形图层 (dst_w < fb_width / dst_h < fb_height): 直接平移目标坐标并做边界钳位；
  * - 全屏图层 / Client Buffer (dst_w == fb_width 或 dst_h == fb_height): 偶数对齐对称黑边
  *   源裁剪 + CRTC 目标平移，恒保 src_w == dst_w / src_h == dst_h（1:1 零缩放，免占 Video RCH）。
@@ -8800,7 +8800,7 @@ int dijun_vdi_wb_commit_offline(struct dijun_wb_engine *wb,
 }
 
 /* ==========================================================================
- * Wave 4.7 LTPO Phase B: Async DRM_MODE_ATOMIC_NONBLOCK DDIC Self-Refresh
+ * LTPO Phase B: Async DRM_MODE_ATOMIC_NONBLOCK DDIC Self-Refresh
  * (0xbc1e 120->30Hz / 0x5e0a 60->10Hz / 0x5e01 60->1Hz) + >32ms Hard Fuse
  * ========================================================================== */
 

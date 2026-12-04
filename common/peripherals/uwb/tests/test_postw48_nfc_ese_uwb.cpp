@@ -1,5 +1,5 @@
 /* SPDX-License-Identifier: Apache-2.0
- * test_postw48_nfc_ese_uwb.cpp - Post-Wave 4.8 Pillar 4 + Gate P2 RIL Regression
+ * test_postw48_nfc_ese_uwb.cpp - Pillar 4 + Gate P2 RIL Regression
  * Host 3-Mode Verification Suite (Normal -O2 / ASan+UBSan+LSan / TSan):
  *   T1: SN110U Dual-Layer NFC Routing (20x Alipay NDEF Tap-to-Pay + 20x Access Card Vault +
  *       20x Off-Host eSE 0xC0 pwr=0x3F Screen-Off Transit AIDs <50ms + live dijun_nfc_bridge IPC).

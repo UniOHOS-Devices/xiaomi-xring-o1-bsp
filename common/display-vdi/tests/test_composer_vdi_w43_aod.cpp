@@ -1,6 +1,6 @@
 /* SPDX-License-Identifier: Apache-2.0 */
 /*
- * test_composer_vdi_w43_aod.cpp — Wave 4.3 Addon #2 Host ASan+UBSan+LSan & TSan Suite
+ * test_composer_vdi_w43_aod.cpp — Addon #2 Host ASan+UBSan+LSan & TSan Suite
  *
  * Verifies:
  *   1. W42-P1 regression gates: DISP_INTF_LCD(2) / DISP_INTF_DP(12), strict {30,60,120}Hz

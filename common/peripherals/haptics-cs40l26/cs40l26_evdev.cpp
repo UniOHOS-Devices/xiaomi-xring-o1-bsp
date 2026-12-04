@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: Apache-2.0
-// cs40l26_evdev.cpp - Post-Wave 4.8 CS40L26A 6-Preset Master Library + 4-Knob Haptics Lab
+// cs40l26_evdev.cpp - CS40L26A 6-Preset Master Library + 4-Knob Haptics Lab
 // + Dual-Insurance Driver Dispatch Safety Firewall (<= 64% VBST, 0.00% 3.9 kHz knock,
 // atk < 3.0 ms, tau20 < 5.0 ms, zero polling threads, < 250 ms hot reload).
 #include "cs40l26_evdev.h"

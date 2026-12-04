@@ -1,5 +1,5 @@
 /* SPDX-License-Identifier: Apache-2.0
- * dijun_gnss_bridge.c - Wave 4.9B Track 5 Zero-Container Four-Tier GNSS & Native NLP Bridge
+ * dijun_gnss_bridge.c - Track 5 Zero-Container Four-Tier GNSS & Native NLP Bridge
  *
  *   1. Pre-warms dijun_nlp_resolver AND triggers 6h MediaTek HTTPS :443 QEPO/EPO.DAT refresh
  *      on ENABLE/START so outdoor cold TTFF drops to ~3s and indoor/pure-NETWORK fixes return

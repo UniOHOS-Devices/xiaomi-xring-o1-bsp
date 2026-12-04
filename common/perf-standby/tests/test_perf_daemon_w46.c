@@ -1,6 +1,6 @@
 /* SPDX-License-Identifier: Apache-2.0 */
 /*
- * test_perf_daemon_w46.c -- Wave 4.6 P1 Host Normal/ASan/TSan Regression & Debounce Suite
+ * test_perf_daemon_w46.c -- P1 Host Normal/ASan/TSan Regression & Debounce Suite
  * for dijun_xring_perf_daemon (v2.4.0-w46-standby):
  *   1. Full W43-GFX regression (4-cluster policy0/2/4/8, DDR simple_ondemand/powersave,
  *      WALT/xres/gpu_dyn_policy, refresh_mode BRI==0 guard, AOD_DOZE, cgroup dedup).

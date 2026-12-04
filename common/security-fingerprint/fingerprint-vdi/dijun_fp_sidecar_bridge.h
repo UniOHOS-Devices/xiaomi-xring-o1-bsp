@@ -1,5 +1,5 @@
 /* SPDX-License-Identifier: Apache-2.0
- * dijun_fp_sidecar_bridge.h - Wave 4.4 Goodix Ultrasonic Fingerprint Sidecar Bridge
+ * dijun_fp_sidecar_bridge.h - Goodix Ultrasonic Fingerprint Sidecar Bridge
  *
  * Security & Hardware Invariants:
  *   - ZERO software/constant HMAC sample derivation or self-matching.

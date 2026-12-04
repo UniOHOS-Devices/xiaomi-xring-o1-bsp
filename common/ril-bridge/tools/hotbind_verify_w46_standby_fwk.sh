@@ -1,7 +1,7 @@
 #!/bin/sh
 # SPDX-License-Identifier: Apache-2.0
 # =============================================================================
-# hotbind_verify_w46_standby_fwk.sh -- Wave 4.6 Live-Findings-Fix Standby Power
+# hotbind_verify_w46_standby_fwk.sh -- Live-Findings-Fix Standby Power
 # & Framework Toybox POSIX Reversible MS_BIND Hotbind & Verification Tool
 #
 # Fixes w46-standby-live Findings #1 & #2:
@@ -17,7 +17,7 @@
 # Strict Redlines:
 #   1. Pure Toybox POSIX / MIRBSD KSH R59 sh: ZERO adb, hdc, fastboot, awk,
 #      sed, tr, perl, recursive-rm, grep-alt, user home paths.
-#   2. Default --dry-run; FORCE_DRY_RUN=1 takes highest precedence (100% NO_LOCK).
+#   2. Default --dry-run; FORCE_DRY_RUN=1 takes highest precedence (100% offline).
 #   3. KEEP_STOCK_SCENEBOARD: SceneBoard.hap (daaa41c5...) is strictly untouched.
 #   4. Zero UFS write redline: 8/8 UFS partitions strictly ro,norecovery; reversible
 #      MS_BIND mounts delegated exclusively to tools/hmos-workflow/hotbind_test_harness.sh.
@@ -80,7 +80,7 @@ usage() {
     /bin/cat <<'EOF'
 Usage: sh tools/hotbind_verify_w46_standby_fwk.sh [MODE] [OPTIONS]
 
-Modes (default --dry-run; FORCE_DRY_RUN=1 forces 100% offline NO_LOCK check):
+Modes (default --dry-run; FORCE_DRY_RUN=1 forces 100% offline check):
   --dry-run | dry-run                  Offline hash, redline, super_delta & harness plan check
   --status | status | --verify         Read-only check of W46 MS_BIND mounts, BRI=0, UFS ro & SceneBoard
   --apply | apply | --hotbind          Push 0644 configs & reversibly MS_BIND W46 artifacts
@@ -339,7 +339,7 @@ OPTSA_SHA="$(sha256_host_file "$LOCAL_OPT_SA_SO")"
 WIFICFG_SHA="$(sha256_host_file "$LOCAL_WIFI_CFG")"
 PASTE_SHA="$(sha256_host_file "$LOCAL_PASTEBOARD_JSON")"
 
-# 2. Offline --dry-run / FORCE_DRY_RUN=1 (100% NO_LOCK, zero device/USB calls)
+# 2. Offline --dry-run / FORCE_DRY_RUN=1 (100% offline, zero device/USB calls)
 if [ "$FORCE_DRY_RUN" = "1" ] || [ "$MODE" = "dry_run" ]; then
     printf '[W46_STANDBY_HOTBIND_DRY_RUN] mode=%s force_dry_run=%s keep_screen=%s\n' \
         "$MODE" "$FORCE_DRY_RUN" "$KEEP_SCREEN"

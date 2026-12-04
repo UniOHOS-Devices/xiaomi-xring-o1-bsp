@@ -1,6 +1,6 @@
 #!/bin/sh
 # SPDX-License-Identifier: Apache-2.0
-# w39_bootonce_early_preload.sh - Wave 3.9 Daytime Turnkey Pre-Gadget Early Preload
+# w39_bootonce_early_preload.sh - Daytime Turnkey Pre-Gadget Early Preload
 # & First-15s Golden Rescue Window Peripheral Lock (Pure POSIX sh, 0 awk/tr/expr/sed -i).
 #
 # IMPORTANT:

@@ -3,7 +3,7 @@
  * dijun_vpu_hw_mem.c - Per-Session Private memmap_fd (MEMMAP_IOVA) & 34-Slot
  *                      External OH_NativeBuffer DMA-BUF Zero-Copy Pool
  *
- * Task: W44-VPU-V2-IMPL (100% pure offline NO_LOCK)
+ * Task: W44-VPU-V2-IMPL (offline build)
  *
  * Mitigates xring_vpu_memmap/memmap.c:164-179 kernel race & fd-key cache hazard:
  *   1. Every session opens its own dedicated `sess->memmap_fd`.

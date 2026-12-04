@@ -1,10 +1,10 @@
 #!/bin/sh
 # SPDX-License-Identifier: Apache-2.0
-# Post-Wave 4.8 R2 SELinux Enforcing 90s Self-Rescue Dead-Man Watchdog v2 (selinux_enforcing_guard_v2.sh)
+# R2 SELinux Enforcing 90s Self-Rescue Dead-Man Watchdog v2 (selinux_enforcing_guard_v2.sh)
 # Target: /vendor/bin/selinux_enforcing_guard_v2.sh & /vendor/bin/selinux_enforcing_guard.sh
 # Context: u:object_r:dijun_hw_diag_exec:s0
 #
-# Wave 4.1 §10.4 + Post-Wave 4.8 R2 P0-B Self-Rescue Contract:
+# §10.4 + R2 P0-B Self-Rescue Contract:
 #   1. Strictly ZERO external printf calls (MIRBSD KSH R59 / Toybox /system/bin/printf is external
 #      and denied under Enforcing=1 from u:r:kernel:s0). All rescue paths use shell builtins only.
 #   2. Pre-opens persistent write-only fd 3 (exec 3>"$ENFORCE_FILE") BEFORE switching to Enforcing=1
@@ -247,7 +247,7 @@ dump_avc_rescue() {
     : > "$_tmp_avc" 2>/dev/null || return 0
   fi
   _out_tmp="${LAST_AVC_LOG}.tmp"
-  echo "# Post-Wave 4.8 R2 Enforcing Guard AVC Rescue Dump reason=${1:-revert}" > "$_out_tmp" 2>/dev/null || return 0
+  echo "# R2 Enforcing Guard AVC Rescue Dump reason=${1:-revert}" > "$_out_tmp" 2>/dev/null || return 0
   while IFS= read -r _ln || [ -n "${_ln:-}" ]; do
     case "$_ln" in
       *"audit("*"): avc:"*"denied"*"{"*"}"*"scontext=u:"*"tcontext=u:"*"tclass="*)
@@ -624,7 +624,7 @@ if ! run_setenf_one; then
   exit 14
 fi
 
-# Wave 4.1 §10.4 MANDATORY: Disable errexit immediately after Enforcing=1 and mark handoff complete!
+# §10.4 MANDATORY: Disable errexit immediately after Enforcing=1 and mark handoff complete!
 # Even if post-switch state/log writes are denied in a restricted caller domain, the armed watchdog
 # keeps holding inherited fd 3 and will cleanly revert to Permissive=0 on timeout.
 set +e

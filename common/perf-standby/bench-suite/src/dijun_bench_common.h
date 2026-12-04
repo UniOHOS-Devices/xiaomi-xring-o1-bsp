@@ -2,7 +2,7 @@
  * dijun_bench_common.h - Core types, hardware contracts, and helpers for
  * dijun_full_verify_and_bench (XRING O1 / HarmonyOS NEXT 7.0).
  *
- * Clean-room C11 implementation: zero abort(), zero fchmod(), zero emutls,
+ * Independent C11 implementation: zero abort(), zero fchmod(), zero emutls,
  * zero external non-libc dependencies (DT_NEEDED=[libc.so] on OHOS musl).
  */
 #ifndef DIJUN_BENCH_COMMON_H

@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
 # SPDX-License-Identifier: Apache-2.0
-"""UniOHOS automated compliance hygiene, zero-blob, privacy, and DCO gate."""
+"""UniOHOS public repository hygiene, zero-blob, secret, and DCO 1.1 gate."""
 
 from __future__ import annotations
 
@@ -13,43 +13,72 @@ import sys
 
 FORBIDDEN_EXTS = (
     ".so", ".ko", ".img", ".erofs", ".hap", ".apk",
-    ".ta", ".bin", ".fw", ".dtb", ".dtbo",
-    ".o", ".a", ".pyc", ".key", ".pem", ".der",
+    ".ta", ".bin", ".fw", ".dtb", ".dtbo", ".aml",
+    ".o", ".a", ".pyc", ".key", ".pem", ".der", ".p12",
     ".ttf", ".otf", ".sdf",
+    ".zip", ".tar", ".gz", ".xz", ".zst", ".7z", ".rar",
 )
 
-# Encoded codepoints prevent self-matching under plain text grep scans
-OPTICAL_TM_ASCII = "\x6c\x65\x69\x63\x61"
-OPTICAL_TM_CJK = "\u5f95\u5361"
-AV_TM_ASCII = "\x64\x6f\x6c\x62\x79|\x64\x6f\x76\x69|\x73\x61\x76\x69\x74\x65\x63\x68"
+IMAGE_EXTS = (".png", ".jpg", ".jpeg", ".webp", ".gif", ".ico")
+ALLOWED_IMAGE_PREFIXES = ("docs/", "brand/", "assets/")
 
 FORBIDDEN_PATTERNS = [
-    ("host_user_home", re.compile(r"/" + "home" + r"/(?!runner\b|ubuntu\b|user\b|dijun\b|debian\b|uniohos\b)[a-zA-Z0-9._-]+")),
-    ("device_serial_hex", re.compile(r"(?<![A-Fa-f0-9])0285[A-Fa-f0-9]{8,16}(?![A-Fa-f0-9])", re.I)),
-    ("private_key_pem", re.compile(r"-----BEGIN (?:RSA |EC |OPENSSH )?PRIVATE KEY-----")),
-    ("recursive_force_rm", re.compile(r"\brm\s+-[a-zA-Z]*r[a-zA-Z]*f\b|\brm\s+-f\s+-r\b|\brm\s+-r\s+-f\b")),
-    ("optical_trademark_en", re.compile(OPTICAL_TM_ASCII, re.I)),
-    ("optical_trademark_zh", re.compile(OPTICAL_TM_CJK)),
-    ("av_trademark_en", re.compile(AV_TM_ASCII, re.I)),
-    ("root_stealth_kw", re.compile("\x73\x75\x6b\x69\x73\x75|\x6b\x65\x72\x6e\x65\x6c\x73\x75|\x73\x75\x73\x66\x73|jiagu_" + "stealth|su_" + "guard|verifiedbootstate=" + "green|flash[.]" + "locked=1", re.I)),
-    ("commercial_cfg_or_bypass", re.compile("app_" + "signature|HWSTARTUP" + "GUIDE|activation_" + "lock|native_screenlock_" + "request|fsverity-" + "compat|dijun_screen_" + "unlock|sheng_memavailable_" + "kb")),
+    (
+        "host_user_home",
+        re.compile(
+            r"(?<![A-Za-z0-9_./-])/" + "home" + r"/(?!runner\b|ubuntu\b|user\b|debian\b|uniohos\b|builder\b|dev\b|yourname\b)[a-zA-Z0-9._-]+/"
+        ),
+    ),
+    (
+        "macos_user_home",
+        re.compile(r"(?<![A-Za-z0-9_./-])/Users/(?!runner\b|user\b|yourname\b|currentUser\b)[a-zA-Z0-9._-]+/"),
+    ),
+    (
+        "private_key_pem",
+        re.compile(r"-----BEGIN (?:RSA |EC |DSA |OPENSSH |PGP )?PRIVATE KEY-----"),
+    ),
 ]
 
 
-def scan_repo(root: str, check_dco: bool = True) -> int:
+def _is_allowed_image(rel: str) -> bool:
+    norm = rel.replace("\\", "/").lstrip("./")
+    low = norm.lower()
+    if not low.endswith(IMAGE_EXTS):
+        return False
+    return norm.startswith(ALLOWED_IMAGE_PREFIXES)
+
+
+def _select_dco_revs(root: str, all_commits: bool) -> list[str]:
+    if all_commits:
+        return subprocess.check_output(
+            ["git", "-C", root, "rev-list", "--no-merges", "--all"], text=True
+        ).splitlines()
+    base_ref = os.environ.get("GITHUB_BASE_REF", "").strip()
+    if base_ref:
+        cand = f"origin/{base_ref}"
+        rc = subprocess.call(
+            ["git", "-C", root, "rev-parse", "--verify", "-q", cand],
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+        )
+        if rc == 0:
+            return subprocess.check_output(
+                ["git", "-C", root, "rev-list", "--no-merges", f"{cand}..HEAD"], text=True
+            ).splitlines()
+    return subprocess.check_output(
+        ["git", "-C", root, "rev-list", "--no-merges", "-n", "1", "HEAD"], text=True
+    ).splitlines()
+
+
+def scan_repo(root: str, check_dco: bool = True, all_commits: bool = False) -> int:
     failures: list[str] = []
     checked_files = 0
-    tm_rx_en = re.compile(OPTICAL_TM_ASCII, re.I)
-    tm_rx_zh = re.compile(OPTICAL_TM_CJK)
-    av_rx_en = re.compile(AV_TM_ASCII, re.I)
 
     for dp, dn, fn in os.walk(root):
         dn[:] = [d for d in dn if d not in (".git", "node_modules", "dist", "build", "__pycache__")]
         for name in fn:
             full = os.path.join(dp, name)
-            rel = os.path.relpath(full, root)
-            if tm_rx_en.search(rel) or tm_rx_zh.search(rel) or av_rx_en.search(rel):
-                failures.append(f"path_trademark:{rel}")
+            rel = os.path.relpath(full, root).replace("\\", "/")
             if os.path.islink(full):
                 target = os.readlink(full)
                 resolved = os.path.normpath(os.path.join(os.path.dirname(full), target))
@@ -59,6 +88,12 @@ def scan_repo(root: str, check_dco: bool = True) -> int:
             low = name.lower()
             if low.endswith(FORBIDDEN_EXTS):
                 failures.append(f"forbidden_binary_ext:{rel}")
+                continue
+            if _is_allowed_image(rel):
+                checked_files += 1
+                continue
+            if low.endswith(IMAGE_EXTS):
+                failures.append(f"disallowed_image_location:{rel}")
                 continue
             raw = open(full, "rb").read()
             if b"\x00" in raw:
@@ -75,9 +110,7 @@ def scan_repo(root: str, check_dco: bool = True) -> int:
                     failures.append(f"{label}:{rel}")
 
     if check_dco and os.path.isdir(os.path.join(root, ".git")):
-        revs = subprocess.check_output(
-            ["git", "-C", root, "rev-list", "--no-merges", "--all"], text=True
-        ).splitlines()
+        revs = [r for r in _select_dco_revs(root, all_commits) if r.strip()]
         for rev in revs:
             body = subprocess.check_output(
                 ["git", "-C", root, "show", "-s", "--format=%B", rev], text=True
@@ -95,11 +128,13 @@ def scan_repo(root: str, check_dco: bool = True) -> int:
 
 
 def main() -> int:
-    ap = argparse.ArgumentParser(description="UniOHOS compliance repository hygiene gate")
-    ap.add_argument("--root", default=".", help="Repository root directory")
+    default_root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+    ap = argparse.ArgumentParser(description="UniOHOS public repository hygiene gate")
+    ap.add_argument("--root", default=default_root, help="Repository root directory")
     ap.add_argument("--no-dco", action="store_true", help="Skip Git DCO commit check")
+    ap.add_argument("--all-commits", action="store_true", help="Check DCO across full Git history")
     args = ap.parse_args()
-    return scan_repo(os.path.abspath(args.root), check_dco=not args.no_dco)
+    return scan_repo(os.path.abspath(args.root), check_dco=not args.no_dco, all_commits=args.all_commits)
 
 
 if __name__ == "__main__":

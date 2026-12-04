@@ -2,7 +2,7 @@
 /* ============================================================================
  * dijun_npu_client.c - Pure OHOS Musl ARM64 XRING O1 NPU v2 Client Library
  *
- * Task: W45-NPU-FULL-IMPL (100% pure offline NO_LOCK)
+ * Task: W45-NPU-FULL-IMPL (offline build)
  * DT_NEEDED: [libc.so] ONLY; zero abort/assert/exit/fchmod/chmod/emutls.
  * Aligned with dijun_vpu_codec_vdi.c style (mutex-guarded RPC, 4K __cfi_check).
  * ============================================================================ */

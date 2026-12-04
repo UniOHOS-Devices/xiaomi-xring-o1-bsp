@@ -2,7 +2,7 @@
 
 # XRING O1 Silicon Performance & Regression Suite (`bench-suite`)
 
-Independent open-source performance verification, scheduler latency auditing, and 12-topic regression suite for `XRING O1` OpenHarmony ports.
+Open-source performance verification, scheduler latency auditing, and multi-subsystem regression suite for `XRING O1` OpenHarmony / HarmonyOS ports.
 
 ## Components
 
@@ -10,6 +10,6 @@ Independent open-source performance verification, scheduler latency auditing, an
    - Native AArch64 OpenHarmony musl PIE (`DT_NEEDED=[libc.so]`, `BTI+PAC`, `FULL RELRO`, `TEXTREL=0`, `RWX=0`).
    - Supports `--cpu-cache`, `--sched-vip`, `--mm-zram`, `--storage-io`, `--gfx-media`, `--all`, `--json`, and `--self-test`.
 2. `scripts/run_dijun_12topics_bughunt.sh`:
-   - POSIX `/bin/sh` + Toybox 12-topic verification script (`--full`, `--dry-run`, `--self-test <dir>`), with recommended OLED screen-off protection on exit.
+   - POSIX `/bin/sh` + Toybox multi-subsystem verification script (`--full`, `--dry-run`, `--self-test <dir>`), with optional OLED screen-off protection on exit.
 3. `tests/test_bench_suite.c`:
    - Host unit test suite (`make host-tests` from repository root; verified under Normal, `ASan+UBSan+LSan`, and `TSan`).

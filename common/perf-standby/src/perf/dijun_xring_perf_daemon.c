@@ -1,12 +1,12 @@
 /* SPDX-License-Identifier: Apache-2.0 */
 /*
- * dijun_xring_perf_daemon.c (v2.0 — Wave 4.1 R5)
+ * dijun_xring_perf_daemon.c (v2.0 — R5)
  *
  * XRING O1 10-Core 4-Cluster (`policy0/2/4/8`) Frame-Aware Scheduler,
  * `cpuset/top-app` + `cpuset/vip` (`4-9`) Render Thread Binder, and
  * `/sys/class/devfreq/` Coordinated Mali-G925 GPU + DDR + L3 Scaling Daemon.
  *
- * Key Wave 4.1 R5 Upgrades:
+ * Key Upgrades:
  *  1. Fixes R4 `perf_daemon.log` `ENOENT`: defaults to `/data/vendor/dijun/perf_daemon.log`
  *     (fallback `/data/local/tmp/dijun_xring_perf.log`), pre-writes boot identity banner,
  *     and accepts `--standby-ms` up to `120000 ms`.
@@ -130,7 +130,7 @@ struct dijun_dma_heap_alloc_data {
 #define AOD_MAX_BRIGHTNESS_HW    327LL
 #define RENDER_BUSY_JIFFY_DELTA  4ULL
 
-/* Post-Wave 4.8 Topic 10 Scene-Aware Dual Skin Thermal Wall:
+/* Scene-Aware Dual Skin Thermal Wall:
  *   - Daily / Video / Social (POWERSAVE / BALANCE): skin <= 40.5 C (40500 mC)
  *   - Heavy 3D Gaming (PERFORMANCE): skin <= 44.5 C (44500 mC) + auto-bypass signal
  *   - Geek Monster Override (MONSTER): skin <= 47.0 C (47000 mC), emerg ceiling 50.0 C */
@@ -377,7 +377,7 @@ typedef struct {
     bool aod_doze_active;
     bool frame_busy;
 
-    /* Post-Wave 4.8: Unplugged event-driven s2idle deep-sleep state */
+    /* Post-Unplugged event-driven s2idle deep-sleep state */
     bool usb_online;
     bool audio_active;
     bool wakelock_held;
@@ -3857,7 +3857,7 @@ perf_state_t dijun_perf_daemon_step(perf_ctx_t *ctx, uint64_t now_ms, bool synth
     bool mode_changed = reload_perf_mode_if_needed(ctx, false);
     bool therm_ceil_changed = reload_thermd_ceiling_if_needed(ctx, false);
 
-    /* Post-Wave 4.8 unified: suspend 60s thermal polling in unplugged s2idle unless mode_changed */
+    /* unified: suspend 60s thermal polling in unplugged s2idle unless mode_changed */
     sample_s2idle_eligibility(ctx);
     bool steady_low_power = ((!ctx->screen_on && ctx->state == PERF_STATE_STANDBY) ||
                              (ctx->aod_doze_active && ctx->state == PERF_STATE_AOD_DOZE));

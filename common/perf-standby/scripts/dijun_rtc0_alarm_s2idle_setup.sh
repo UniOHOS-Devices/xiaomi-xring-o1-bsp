@@ -1,6 +1,6 @@
 #!/bin/sh
 # SPDX-License-Identifier: Apache-2.0
-# dijun_rtc0_alarm_s2idle_setup.sh - Post-Wave 4.8 Topic 10 Pure Offline-Verified
+# dijun_rtc0_alarm_s2idle_setup.sh - Pure Offline-Verified
 # s2idle Deep-Sleep Exact Alarm Wakeup & Freezer Exemption Setup (Zero Toybox Extensions).
 #
 # Hard Rules:

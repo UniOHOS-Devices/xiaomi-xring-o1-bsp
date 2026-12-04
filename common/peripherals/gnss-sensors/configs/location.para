@@ -1,6 +1,6 @@
 # Copyright (c) 2024 Huawei Device Co., Ltd.
 # Licensed under the Apache License, Version 2.0 (the "License");
-# Wave 4.9B Track 5: Zero-Container 4-Tier Native Location + 4096-entry FNV-1a LRU + Dual-Stack TLS:443 + 6h QEPO
+# Track 5: Zero-Container 4-Tier Native Location + 4096-entry FNV-1a LRU + Dual-Stack TLS:443 + 6h QEPO
 
 persist.location.switch_mode=2
 persist.location.nlp_enable_state=1

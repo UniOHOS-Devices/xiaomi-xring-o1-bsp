@@ -3,7 +3,7 @@
  * dijun_mt6639_ctl.h - Pure static/OHOS-musl AArch64 MT6639 runtime ioctl(0x89F1) + nl80211
  * control & telemetry tool for HarmonyOS NEXT (.115) on Xiaomi 15S Pro (dijun).
  *
- * Wave 4.9B Track 5 (w49b-t5-wifi320-loc-ril):
+ * Track 5 (w49b-t5-wifi320-loc-ril):
  *   - Full-blood 6GHz 320MHz (Sta6gBw=6, 5764.8 Mbps) + 5GHz 160MHz (Sta5gBw=3)
  *   - OS4-aligned RegPwrLmtMin=12, DisallowP2PAcs6G=1, DbdcMode=1, PowerSave=0
  *   - Purged dead SET_6G_PWR_MODE (-95) from startup/hotspot profiles and dead ConcurrentApSta
@@ -173,7 +173,7 @@ int mt6639_set_6g_pwr_mode(const struct mt6639_transport *tr,
                            char *resp_out,
                            size_t resp_cap);
 
-/* Wave 4.9B Track 5: Full-blood 6GHz 320MHz + 5GHz 160MHz OS4-aligned runtime profile
+/* Track 5: Full-blood 6GHz 320MHz + 5GHz 160MHz OS4-aligned runtime profile
  * (Sta6gBw=6, Sta5gBw=3, RegPwrLmtMin=12, DisallowP2PAcs6G=1, DbdcMode=1, PowerSave=0,
  *  TWTRequester=0, reload=1, nl80211 CAM + regdom=US; zero SET_6G_PWR_MODE -95!) */
 struct mt6639_6g320_result {
@@ -218,7 +218,7 @@ int mt6639_nl_ensure_ap_iface(const struct mt6639_transport *tr,
                               const char *ap_ifname,
                               uint32_t *ap_ifindex_out);
 
-/* Wave 4.9B Track 5 Hotspot profiles:
+/* Track 5 Hotspot profiles:
  *   0 = 5GHz standalone default (Ch149 80MHz HE, country_code=US, ieee80211h=0)
  *   1 = 6GHz Wi-Fi 7 EHT optional (160/320MHz, DisallowBand6G=0, ApEHT=1, Sta6gBw=6)
  *   2 = Dual-RF DBDC Concurrent STA+AP (5G/6G wlan0 STA + 2.4GHz Ch6 ap0 HE, DbdcMode=1, zero ConcurrentApSta) */

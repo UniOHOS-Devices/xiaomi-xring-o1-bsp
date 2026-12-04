@@ -11,7 +11,7 @@
  *   - VendorSecureElementCaCloseChannel
  *   - VendorSecureElementCaTransmit
  *
- * Wave 4.9B BUG-NFC-3B closure:
+ * BUG-NFC-3B closure:
  *   - Lazy UDS reconnection on /dev/unix/socket/dijun/ese.v1 so early-boot
  *     HdfSeInterfaceDriverInit succeeds even before Sidecar dijun_ese_bridge binds ese.v1;
  *   - Transparently issues DIJUN_ESE_MSG_INIT upon first real APDU/ATR/Channel operation

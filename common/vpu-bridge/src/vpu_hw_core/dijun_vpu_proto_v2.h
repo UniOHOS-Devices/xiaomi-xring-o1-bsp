@@ -2,7 +2,7 @@
 /* ============================================================================
  * dijun_vpu_proto_v2.h - Pure Hardware Register ABI & VPU Wire v2 Definitions
  *
- * Task: W44-VPU-V2-IMPL (100% pure offline NO_LOCK)
+ * Task: W44-VPU-V2-IMPL (offline build)
  *
  * Strict architectural invariant:
  *   ZERO <sys/socket.h> / socket / sendmsg / recvmsg references in this header

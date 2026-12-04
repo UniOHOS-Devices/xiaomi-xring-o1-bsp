@@ -1,5 +1,5 @@
 /* SPDX-License-Identifier: Apache-2.0 */
-/* Wave 3 Host Mock for OS4 `librcam_rci_provider_wrapper.so` + `mapper.xring.so`:
+/* Host Mock for OS4 `librcam_rci_provider_wrapper.so` + `mapper.xring.so`:
  *   - Exact Bionic ABI vtables:
  *       CameraProvider     [4]=getCameraIdList, [5]=getDeviceInterface
  *       CameraDevice       [3]=getCameraCharacteristics, [5]=open
@@ -1865,7 +1865,7 @@ void *getRciCameraProviderInstance(void)
         abort();
     }
     if (strcmp(mode, "segv_in_provider") == 0) {
-        /* Emulate Wave 3.4 deterministic SIGSEGV inside getRciCameraProviderInstance() using a PROT_NONE page */
+        /* Emulate deterministic SIGSEGV inside getRciCameraProviderInstance() using a PROT_NONE page */
         void *guard = mmap(nullptr, 4096u, PROT_NONE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
         volatile uint8_t *fault_p =
             (guard != MAP_FAILED)

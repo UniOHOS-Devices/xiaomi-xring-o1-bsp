@@ -1,8 +1,8 @@
 /* SPDX-License-Identifier: Apache-2.0
- * dijun_gnss_sidecar_runner.c - Wave 4.3 P1-2 Bionic PIE Sidecar GNSS Supervisor & MTK MNL Bridge
+ * dijun_gnss_sidecar_runner.c - P1-2 Bionic PIE Sidecar GNSS Supervisor & MTK MNL Bridge
  *
- * Restores Wave 3.3 full gnss_daemon + agnss_proxy child supervision (which was dropped in Wave 3.8,
- * leaving 0 gnss_daemon processes running on live boots) AND cleanly integrates Wave 3.8 AGPS
+ * Restores full gnss_daemon + agnss_proxy child supervision (which was dropped in the reference baseline,
+ * leaving 0 gnss_daemon processes running on live boots) AND cleanly integrates AGPS
  * injection forwarding + unified dijun_gnss_proto.h wire frames:
  *   1. Supervises /vendor/bin/gnss_daemon (ANDROID_SOCKET_gnss_daemon) and optional
  *      /vendor/bin/agnss_proxy (ANDROID_SOCKET_agpsd2, agpsd3) with SIGTERM/SIGCHLD self-pipe,

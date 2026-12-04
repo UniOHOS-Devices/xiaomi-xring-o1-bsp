@@ -1,6 +1,6 @@
 /* SPDX-License-Identifier: Apache-2.0
  * dijun_w41_common.h - Common thread-safe utilities & storage redline guards
- * for Wave 4.1 Hyper-Convergence Runtime (w41-anco-linux-dp-fusion).
+ * for Hyper-Convergence Runtime (w41-anco-linux-dp-fusion).
  *
  * Hard safety invariants:
  *   - ZERO physical GPT / LUN partition table / _a slot / L2 bootchain operations

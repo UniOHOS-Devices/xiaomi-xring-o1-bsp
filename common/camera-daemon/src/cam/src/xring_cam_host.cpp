@@ -104,7 +104,7 @@ int main(int argc, char **argv)
         return 0;
     }
 
-    /* Post-Wave 4.8 R2 P0 Root-Cause Fix:
+    /* R2 P0 Root-Cause Fix:
      * Main arbiter parent NEVER dlopens librcam_rci_provider_wrapper.so;
      * all OS4 RCI HAL + /dev/xrisp-manager (/dev/video0) singletons live inside an
      * isolated xring_isp_worker subprocess terminated in <60ms on Route B preemption! */

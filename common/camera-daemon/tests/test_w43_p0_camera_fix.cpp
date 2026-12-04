@@ -1,5 +1,5 @@
 /* SPDX-License-Identifier: Apache-2.0
- * Wave 4.3 P0-3 Camera Fix Host Adversarial Timing & Fault-Injection Suite:
+ * P0-3 Camera Fix Host Adversarial Timing & Fault-Injection Suite:
  *   W43-T1: Adversarial camera_service `isCaptureReady_` ordering simulator +
  *           4-mode flash (OFF/OPEN/AUTO/ALWAYS_OPEN) 24+ consecutive still shots +
  *           interleaved front/rear switches + Night mode switches (0 x 7400201,

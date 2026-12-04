@@ -2,7 +2,7 @@
 /* ============================================================================
  * vpu_codec_probe.c - Pure OHOS Musl VPU V2 & OMX Anti-Gray Self-Test Tool
  *
- * Task: W44-VPU-V2-IMPL (100% pure offline NO_LOCK)
+ * Task: W44-VPU-V2-IMPL (offline build)
  *
  * Preserves 100% of W43 modes AND adds VPU V2 full-throttle verification modes:
  *   - probe

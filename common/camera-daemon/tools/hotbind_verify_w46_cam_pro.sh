@@ -1,6 +1,6 @@
 #!/bin/sh
 # SPDX-License-Identifier: Apache-2.0
-# Wave 4.6 P0 Camera Pro/RAW/8K/4K60/AI-AWB Reversible MS_BIND Hotbind Script (Pure Toybox POSIX sh)
+# P0 Camera Pro/RAW/8K/4K60/AI-AWB Reversible MS_BIND Hotbind Script (Pure Toybox POSIX sh)
 #
 # Redline & Safety Contract:
 #   1. Default --dry-run; FORCE_DRY_RUN=1 has highest priority -> 100% offline zero-device-touch (rc=0).

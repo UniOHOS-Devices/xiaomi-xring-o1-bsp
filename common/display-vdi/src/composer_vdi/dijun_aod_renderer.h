@@ -1,7 +1,7 @@
 /*
  * SPDX-License-Identifier: Apache-2.0
  *
- * Wave 4.9B Track 1: Xiaomi o2s 1Hz GRAM Hardware AOD Pure-Black Renderer.
+ * Track 1: Xiaomi o2s 1Hz GRAM Hardware AOD Pure-Black Renderer.
  *
  * Renders into a linear DRM_FORMAT_XRGB8888 dumb_buffer:
  *   - 100% pure black background (0x00000000, OLED subpixels completely off);

@@ -1,4 +1,4 @@
-# Post-Wave 4.8 Goodix 3D Ultrasonic Fingerprint Dual-Mode Configuration
+# Goodix 3D Ultrasonic Fingerprint Dual-Mode Configuration
 # Target path on device: /data/vendor/dijun/fp_mode.conf
 # Managed by DijunControl.hap (read-only by fp sidecar & fod bridge)
 

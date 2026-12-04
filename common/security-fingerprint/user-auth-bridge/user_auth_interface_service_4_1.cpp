@@ -1478,7 +1478,7 @@ public:
         if (matchedCred->authType == V4_0::AuthType::PIN) {
             info.rootSecret.assign(matchedCred->rootSecret, matchedCred->rootSecret + 32U);
         } else {
-            /* Wave 4.2-P1 (Issue #04): Provide the user's enrolled PIN rootSecret (read-only lookup,
+            /* baseline-P1 (Issue #04): Provide the user's enrolled PIN rootSecret (read-only lookup,
              * zero change to userauth_db.bin DJUA v1 schema) on biometric unlock so AccountMgrService
              * unlocks EL2 storage without "No secret to support user unlock". */
             for (const auto &c : u->creds) {

@@ -1,5 +1,5 @@
 /* SPDX-License-Identifier: Apache-2.0
- * dijun_gnss_proto.h - Wave 3.8 Dual-Band L1+L5 GNSS VDI & Bridge Wire Contract
+ * dijun_gnss_proto.h - Dual-Band L1+L5 GNSS VDI & Bridge Wire Contract
  *
  * Byte-exact .115 libgnss_interface_service_2.0.z.so <-> vendorGnssAdapter.so ABI
  * plus AGPS injection commands (0x10..0x14) and MTK abstract UDP wire helpers.

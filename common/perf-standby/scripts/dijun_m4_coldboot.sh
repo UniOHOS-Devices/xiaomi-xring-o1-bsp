@@ -1,20 +1,18 @@
 #!/bin/sh
 # SPDX-License-Identifier: Apache-2.0
-# Wave 3.4 Final Cold-Boot Orchestrator (/vendor/bin/dijun_m4_coldboot.sh)
-#   - Wave 3.4 deltas over Wave 3.3:
-#       * Pre-load rpmsg_ns.ko -> virtio_rpmsg_bus.ko immediately BEFORE step1=kmods_start
+# Final Cold-Boot Orchestrator (/vendor/bin/dijun_m4_coldboot.sh)
+#   - deltas over #       * Pre-load rpmsg_ns.ko -> virtio_rpmsg_bus.ko immediately BEFORE step1=kmods_start
 #         (load_m4_all_safe.sh loads hpc_rpmsg.ko & xr_isp.ko) for cold ISP/camera probe.
-#       * Step 6d-mid upgraded to Wave 3.4 A1 HUKS stale CE/DE key pruning covering
+#       * Step 6d-mid upgraded to A1 HUKS stale CE/DE key pruning covering
 #         el1/el2/el4/*/huks_service/{maindata,bakdata} with marker .huks_stale_pruned_w34
 #         (-ot sidecar_kek.seed only; preserves Huawei ID & Wi-Fi credentials).
 #       * Pre-create & chmod 0666 sec_bridge_diag.log (/data/vendor/sec_bridge_diag.log,
 #         /data/dijun-sidecar/data_vendor/sec_bridge/sec_bridge_diag.log, and
-#         /data/vendor/sec_bridge/sec_bridge_diag.log) alongside all 7 Wave 3.3 diag logs.
+#         /data/vendor/sec_bridge/sec_bridge_diag.log) alongside all 7 diag logs.
 # Strict POSIX / HMOS .115 toybox /bin/sh compatible:
 #   - ZERO awk / tr / expr / sed -i / grep \| / grep -c || echo 0 / rm_recursive_forbidden.
-#   - ZERO runtime bind-mounts or /data/dijun-sidecar/bin staging (all Wave 3.3 assets native in EROFS).
-#   - Wave 3.3 deltas over Wave 3.2:
-#       * Pre-create & chmod 0666 bounded diagnostic logs (userauth_diag.log, audio_vdi_diag.log,
+#   - ZERO runtime bind-mounts or /data/dijun-sidecar/bin staging (all assets native in EROFS).
+#   - deltas over #       * Pre-create & chmod 0666 bounded diagnostic logs (userauth_diag.log, audio_vdi_diag.log,
 #         vibrator_vdi_diag.log, sensor_vdi_diag.log, sensor_bridge_diag.log,
 #         sensor_calib_runner.log, xring_cam_host.log) and ensure /data/vendor/gnss is 0777
 #         (since /data/vendor is 0771 root:root).
@@ -207,7 +205,7 @@ for _cf in /data/log/faultlog/faultlogger/cppcrash-* /data/log/faultlog/temp/cpp
     [ -f "$_cf" ] && rm -f "$_cf" 2>/dev/null || true
 done
 
-# Wave 3.4 P0-HW-1: Load OS4 external rpmsg transport in strict dependency order
+# P0-HW-1: Load OS4 external rpmsg transport in strict dependency order
 # Insert immediately BEFORE `log_msg "step1=kmods_start"` (line 176 of dijun_m4_coldboot.wave3_3.sh),
 # so rpmsg_ns.ko -> virtio_rpmsg_bus.ko are live BEFORE load_m4_all_safe.sh loads hpc_rpmsg.ko (142) and xr_isp.ko (148).
 # Verified offline against vendor_dlkm-o1asic-os4050-m4.erofs + kernel_opt2_kabi (module_layout=0x60801db3, 100% CRC match).
@@ -416,7 +414,7 @@ else
     log_msg "touch_ctl_missing=1"
 fi
 
-# Wave 2 M7: Safe xr_gpufreq dynamic policy tuning (only when sysfs exists; never touch gpufreq_cdev)
+# M7: Safe xr_gpufreq dynamic policy tuning (only when sysfs exists; never touch gpufreq_cdev)
 if [ -r /sys/class/devfreq/gpufreq/governor ] && \
    [ "$(cat /sys/class/devfreq/gpufreq/governor 2>/dev/null || true)" = "dynamic" ] && \
    [ -w /sys/class/devfreq/gpufreq/dynamic/policy ]; then
@@ -607,7 +605,7 @@ while [ $_j -lt 60 ]; do
     _j=$((_j + 1))
 done
 
-# Wave 2/3 M6: Wait briefly for T800 PCIe late /dev/wwanD0AT enumeration after mtk_thinmd power-up
+# baseline/3 M6: Wait briefly for T800 PCIe late /dev/wwanD0AT enumeration after mtk_thinmd power-up
 if [ -e /dev/wwan_pwrctl ]; then
     _wt=0
     while [ $_wt -lt 25 ] && [ ! -e /dev/wwanD0AT ]; do
@@ -653,7 +651,7 @@ if [ -n "$_sc_pid" ] && [ -d "/proc/${_sc_pid}/root/mnt/vendor/persist" ]; then
     fi
 fi
 
-# Wave 3.3: Ensure container camera daemon has a LIVE listener on cam.v1 (guard against stale socket inode)
+# Ensure container camera daemon has a LIVE listener on cam.v1 (guard against stale socket inode)
 _cw_arb=0
 while [ $_cw_arb -lt 15 ]; do
     if is_cam_v1_live; then
@@ -685,7 +683,7 @@ else
     fi
 fi
 
-# Wave 2 M5: Keep unused HiSilicon USB-only camera_host stopped so CameraDaemon owns hdf_devmgr cleanly
+# M5: Keep unused HiSilicon USB-only camera_host stopped so CameraDaemon owns hdf_devmgr cleanly
 param set ohos.ctl.stop camera_host 2>/dev/null || true
 chmod 0755 /dev/unix /dev/unix/socket /dev/unix/socket/dijun 2>/dev/null || true
 chmod 0666 /dev/unix/socket/dijun/*.v1 /dev/unix/socket/dijun.bt.h4 /dev/unix/socket/dijun.gnss 2>/dev/null || true
@@ -693,7 +691,7 @@ chcon -R u:object_r:dijun_sidecar_socket:s0 /dev/unix/socket/dijun 2>/dev/null |
 chcon u:object_r:dijun_sidecar_socket:s0 /dev/unix/socket/dijun.bt.h4 2>/dev/null || true
 chcon u:object_r:dijun_gnss_socket:s0 /dev/unix/socket/dijun.gnss 2>/dev/null || true
 
-# Wave 2/3.3 M9+GNSS: Align GNSS runtime data directory ownership and ensure writable 0777 for host & Sidecar GNSS runner
+# baseline/3.3 M9+GNSS: Align GNSS runtime data directory ownership and ensure writable 0777 for host & Sidecar GNSS runner
 mkdir -p /data/vendor/gnss 2>/dev/null || true
 if [ -d /data/vendor/gnss ]; then
     chown -R 1022:1021 /data/vendor/gnss 2>/dev/null || chown location_host:gps /data/vendor/gnss 2>/dev/null || true
@@ -706,7 +704,7 @@ chown 1112:1112 /data/chipset/el1/userauth 2>/dev/null || true
 chmod 0700 /data/chipset/el1/userauth 2>/dev/null || true
 chcon -R u:object_r:dijun_userauth_data_file:s0 /data/chipset/el1/userauth 2>/dev/null || true
 
-# Wave 3.3: Pre-create bounded VDI/Sidecar diag logs (0666) & /data/vendor/gnss (0777) before Step 6
+# Pre-create bounded VDI/Sidecar diag logs (0666) & /data/vendor/gnss (0777) before Step 6
 # (/data/vendor is 0771 root:root, so non-root HDF hosts cannot O_CREAT directly inside /data/vendor)
 precreate_wave34_diag_logs
 
@@ -743,7 +741,7 @@ usleep 300000 2>/dev/null || sleep 1
 param set ohos.ctl.start sensors 2>/dev/null || true
 log_msg "step6a_sensors_restart=ok vibrator_pid=$(pidof vibrator_host 2>/dev/null || echo none) sensor_pid=$(pidof sensor_host 2>/dev/null || echo none)"
 
-# 6c. Wave 3.7 P1-BT SAMGR-safe Bluetooth ordered bringup:
+# 6c. P1-BT SAMGR-safe Bluetooth ordered bringup:
 #     NEVER stop fusion_host underneath a starting ondemand bluetooth_service.
 #     1) Verify /dev/stpbt and live /dev/unix/socket/dijun.bt.h4 listener first;
 #     2) Restart fusion_host FIRST and wait for fusion_host PID + 800ms settle so
@@ -828,10 +826,10 @@ while [ $_hk_stop -lt 15 ] && [ -n "$(pidof huks_service 2>/dev/null || true)" ]
     usleep 100000 2>/dev/null || sleep 1
     _hk_stop=$((_hk_stop + 1))
 done
-# Step 6d-mid (Wave 3.4 A1: HUKS stale CE/DE key cleanup)
+# Step 6d-mid (A1: HUKS stale CE/DE key cleanup)
 # Run AFTER `param set ohos.ctl.stop huks_service` and BEFORE `param set ohos.ctl.start huks_service`.
 # Covers el1/*/huks_service/(maindata|bakdata), el2/*/huks_service/(maindata|bakdata),
-# and el4/*/huks_service/(maindata|bakdata) (including el2/100 and el4/100 missed in Wave 3.3).
+# and el4/*/huks_service/(maindata|bakdata) (including el2/100 and el4/100 missed in the reference baseline).
 # Strictly POSIX sh (explicit globs only, regular files only, zero recursive removal).
 # Removes ONLY regular key files strictly older than sidecar_kek.seed (-ot);
 # NEVER touches directories, sidecar_kek.seed itself, or keys created at/after seed mtime.
@@ -976,7 +974,7 @@ fi
 usleep 400000 2>/dev/null || sleep 1
 param set ohos.ctl.start wifi_manager_service 2>/dev/null || true
 log_msg "step6_wifi_ordered=ok mode=w38r4_after_huks"
-# Wave 3.8 R4 (W38R4-WIFI-6GHZ-MT6639): MT6639 Triband identity, CAM active mode & 6GHz 320MHz EHT TCP/netdev tuning
+# MT6639 Triband identity, CAM active mode & 6GHz 320MHz EHT TCP/netdev tuning
 param set ohos.boot.odm.conn.schiptype mt6639 2>/dev/null || true
 param set persist.wifi.6ghz.cam_mode 1 2>/dev/null || true
 for _net_kv in \
@@ -1004,7 +1002,7 @@ if [ -x /vendor/bin/dijun_wlan_ctl ] && [ -d /sys/class/net/wlan0 ]; then
     /vendor/bin/dijun_wlan_ctl status >> "$LOG" 2>&1 || true
 fi
 
-# Wave 4.2 (#01/#11): Clear stale misc BCB safely, stop legacy conflicting dijun_xring_thermd,
+# (#01/#11): Clear stale misc BCB safely, stop legacy conflicting dijun_xring_thermd,
 # restore full hardware cpuinfo_max_freq across policy0/2/4/8 so dijun-sched-tune never latches
 # standby caps as thermal_throttled=1 (active thermal management is owned solely by dijun_xring_perf_daemon v2.0.2-w42).
 if [ -x /vendor/bin/clear_misc_bcb_safely.sh ]; then
@@ -1029,13 +1027,13 @@ if [ -x /vendor/bin/dijun-sched-tune ]; then
     /vendor/bin/dijun-sched-tune --apply >> "$LOG" 2>&1 || true
     log_msg "wave42_sched_tune_rc=$?"
 fi
-# Wave 4.2-P1 (#16/#09/#04/#05/RC9): Invoke independent Torch & Wi-Fi 6GHz / Auth / FOD / USB UDC Guard hooks
+# baseline-P1 (#16/#09/#04/#05/RC9): Invoke independent Torch & Wi-Fi 6GHz / Auth / FOD / USB UDC Guard hooks
 # Invoked via /system/bin/sh (subshell) after xr_isp.ko load and step6_wifi_ordered; strictly ZERO rmmod.
 if [ -x /vendor/bin/fix_dijun_torch_coldboot.sh ]; then
     /system/bin/sh /vendor/bin/fix_dijun_torch_coldboot.sh >> "$LOG" 2>&1 || true
     log_msg "wave42_torch_coldboot_hook_rc=$?"
 fi
-# Wave 4.3 Addon #5 (BUG-05): Start dijun_usb_udc_guard in its dedicated SELinux domain before hook
+# Addon #5 (BUG-05): Start dijun_usb_udc_guard in its dedicated SELinux domain before hook
 if [ -x /vendor/bin/dijun_usb_udc_guard ]; then
     param set ohos.ctl.start dijun_usb_udc_guard 2>/dev/null || true
     _ug_w=0
@@ -1058,14 +1056,14 @@ if [ -x /vendor/bin/dijun_w42_wifi6g_auth_fp_coldboot_hook.sh ]; then
     /system/bin/sh /vendor/bin/dijun_w42_wifi6g_auth_fp_coldboot_hook.sh >> "$LOG" 2>&1 || _w42_hook_rc=$?
     log_msg "wave42_wifi6g_auth_fp_coldboot_hook_rc=$_w42_hook_rc"
 fi
-# Wave 4.3 P0-1/P1-5: Invoke W43 ultrasonic FP fail-closed coldboot hook (idempotent, preserves userauth_db.bin)
+# P0-1/P1-5: Invoke W43 ultrasonic FP fail-closed coldboot hook (idempotent, preserves userauth_db.bin)
 if [ -x /vendor/etc/init/dijun_w43_fp_security_coldboot_hook.sh ]; then
     _w43_fp_rc=0
     /system/bin/sh /vendor/etc/init/dijun_w43_fp_security_coldboot_hook.sh >> "$LOG" 2>&1 || _w43_fp_rc=$?
     log_msg "wave43_fp_security_coldboot_hook_rc=$_w43_fp_rc"
 fi
 
-# Step 7: Wave 3.7 + HW-W38 Outer-Loop Hardware & Sovereign Subsystem Bringup
+# Step 7: + HW-W38 Outer-Loop Hardware & Sovereign Subsystem Bringup
 mkdir -p /data/vendor/dijun /data/dijun-sidecar/data_vendor/dijun /data/dijun-ext 2>/dev/null || true
 chmod 0775 /data/vendor/dijun /data/dijun-sidecar/data_vendor/dijun 2>/dev/null || true
 chmod 0755 /data/dijun-ext 2>/dev/null || true
@@ -1111,7 +1109,7 @@ param set persist.dijun.ril.sw0 1 2>/dev/null || true
 param set persist.dijun.ril.sw1 1 2>/dev/null || true
 param set persist.radio.modem.cap FFFFFFFF 2>/dev/null || true
 
-# 7c. Wave 4.1 R5 Kernel 6.18.32-hmos-opt2, ZRAM zstd (8 GiB), MGLRU (0x0003), EROFS & F2FS Async GC
+# 7c. Kernel 6.18.32-hmos-opt2, ZRAM zstd (8 GiB), MGLRU (0x0003), EROFS & F2FS Async GC
 mkdir -p /data/vendor/dijun 2>/dev/null || true
 if [ ! -f /data/vendor/dijun/perf_daemon.log ]; then
     : > /data/vendor/dijun/perf_daemon.log 2>/dev/null || true
@@ -1158,12 +1156,12 @@ else
     log_msg "wave38_mali_drv_ext=skip_absent"
 fi
 
-# 7f. Wave 3.8-4.1 Outer-Loop: Seed W38/W40/W41 configs (never overwrite user edits) & 4-cluster cpuset fallback
+# 7f. baseline-4.1 Outer-Loop: Seed W38/W40/W41 configs (never overwrite user edits) & 4-cluster cpuset fallback
 if [ -f /vendor/etc/dijun/backtap_action.conf ] && [ ! -f /data/vendor/backtap_action.conf ]; then
     cp /vendor/etc/dijun/backtap_action.conf /data/vendor/backtap_action.conf 2>/dev/null || true
     chmod 0644 /data/vendor/backtap_action.conf 2>/dev/null || true
 fi
-# Wave 4.9B WP-2: Idempotently seed or upgrade /data/vendor/gnss/nlp_config.json to zero-container TLS :443 native NLP
+# WP-2: Idempotently seed or upgrade /data/vendor/gnss/nlp_config.json to zero-container TLS :443 native NLP
 if [ -f /vendor/etc/dijun/nlp_config.json ]; then
     if [ ! -f /data/vendor/gnss/nlp_config.json ] ||        ! grep -qaE '"allow_container_assist":[[:space:]]*false' /data/vendor/gnss/nlp_config.json 2>/dev/null ||        ! grep -qa "https://" /data/vendor/gnss/nlp_config.json 2>/dev/null; then
         mkdir -p /data/vendor/gnss /data/dijun-sidecar/data_vendor/gnss 2>/dev/null || true
@@ -1215,7 +1213,7 @@ if [ -d /dev/cpuset ]; then
     log_msg "wave38_cpuset_4cluster=ready"
 fi
 
-# 7g. Wave 4.1 R5 Tri-OS Shared VFS + External /data/dijun-ext RO Loop Mounts (0 B super) + BINFMT_MISC Route B2
+# 7g. Tri-OS Shared VFS + External /data/dijun-ext RO Loop Mounts (0 B super) + BINFMT_MISC Route B2
 mkdir -p /data/dijun-shared /data/dijun-shared/Download /data/dijun-shared/Documents /data/dijun-shared/Pictures 2>/dev/null || true
 chown 1000:1023 /data/dijun-shared /data/dijun-shared/Download /data/dijun-shared/Documents /data/dijun-shared/Pictures 2>/dev/null || true
 chmod 0775 /data/dijun-shared 2>/dev/null || true
@@ -1251,7 +1249,7 @@ if [ -x /vendor/bin/dijun_binfmt_register ]; then
     fi
 fi
 
-# 7h. Wave 4.0-4.1 Ordered Sovereign Services & Idempotent On-Demand Companion HAP Seeding (zero /data wipe)
+# 7h. baseline-4.1 Ordered Sovereign Services & Idempotent On-Demand Companion HAP Seeding (zero /data wipe)
 # Suspended Pool 5 enforcement: dijun_perks_daemon & DijunHyperPerks.hap decommissioned (zero extra perks daemon)
 for _w40_svc in dijun_agentd dijun_ring0_audio_arbiter dijun_dp_workstation_daemon; do
     param set ohos.ctl.start "$_w40_svc" 2>/dev/null || true
@@ -1269,7 +1267,7 @@ if [ -d /vendor/etc/dijun-apps ] && [ -d /data/service/el1/public/dijun_hap_inst
     done
 fi
 
-# 7i. Wave 4.3 Outer-Loop Additions: MT6639 CAM set-ps 0, AOD default enable=0 seed, VPU watchdog verify
+# 7i. Outer-Loop Additions: MT6639 CAM set-ps 0, AOD default enable=0 seed, VPU watchdog verify
 if [ -x /vendor/bin/dijun_mt6639_ctl ] && [ -d /sys/class/net/wlan0 ]; then
     _w43_ps_rc=0
     /vendor/bin/dijun_mt6639_ctl set-ps 0 >> "$LOG" 2>&1 || _w43_ps_rc=$?
@@ -1286,7 +1284,7 @@ if [ -x /vendor/bin/dijun_vpu_watchdog.sh ]; then
     log_msg "wave43_vpu_watchdog_once_rc=$_w43_vpu_wd_rc"
 fi
 
-# 7j. Wave 4.5 Outer-Loop Additions: idempotent config seeds, W44 Type-C/FastChg stack, W44 FP mfp-daemon
+# 7j. Outer-Loop Additions: idempotent config seeds, W44 Type-C/FastChg stack, W44 FP mfp-daemon
 mkdir -p /data/vendor/dijun 2>/dev/null || true
 chmod 0755 /data/vendor/dijun 2>/dev/null || true
 if [ -f /vendor/etc/dijun/haptics_profile.conf.default ] && [ ! -f /data/vendor/dijun/haptics_profile.conf ]; then
@@ -1369,7 +1367,7 @@ if [ -x /vendor/bin/dijun_rtc0_alarm_s2idle_setup.sh ]; then
     /system/bin/sh /vendor/bin/dijun_rtc0_alarm_s2idle_setup.sh --apply >> "$LOG" 2>&1 || true
 fi
 
-# Wave 4.9B Track 1/3/6 runtime config seed & pre-W49B upgrade (preserving inode on existing files)
+# Track 1/3/6 runtime config seed & pre-W49B upgrade (preserving inode on existing files)
 for _w49b_seed in \
     "ltpo_modes.conf.default:ltpo_modes.conf:min_vrr_hz=1" \
     "fp_mode.conf.default:fp_mode.conf:sensor_center_x_px=" \
@@ -1388,7 +1386,7 @@ for _w49b_seed in \
     fi
 done
 
-# Wave 4.9B Track 5 (BUG-SAP-01..04, BUG-WIFI-01..07, BUG-LOC-01..06, BUG-RIL-01..05):
+# Track 5 (BUG-SAP-01..04, BUG-WIFI-01..07, BUG-LOC-01..06, BUG-RIL-01..05):
 # Must run BEFORE Step 7z Enforcing=1 barrier so sqlite3 executes while Permissive=0
 # (avoiding system.cil:462 sqlite3_exec neverallow).
 t5_seed_one_settings_db() {

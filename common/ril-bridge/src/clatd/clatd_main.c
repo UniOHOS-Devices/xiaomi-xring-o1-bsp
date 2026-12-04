@@ -1,5 +1,5 @@
 /* SPDX-License-Identifier: Apache-2.0
- * clatd_main.c - Wave 4.9B Track 5 Lightweight 464XLAT Daemon for Pure-IPv6 5G SA Bearers
+ * clatd_main.c - Track 5 Lightweight 464XLAT Daemon for Pure-IPv6 5G SA Bearers
  *
  * Usage:
  *   clatd -i <uplink_ifname> [-t <tun_ifname>] [-4 <local_v4>] [-p <nat64_prefix96>] [-d <dns64_v6>]

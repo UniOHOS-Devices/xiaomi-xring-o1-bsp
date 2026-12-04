@@ -124,7 +124,7 @@ static void send_composer_aod_cmd(touch_aod_ctx_t *ctx, uint16_t cmd, uint64_t n
     close(sfd);
 }
 
-/* Wave 4.9B AOD-BUG-04: Never write panel0-backlight or doze_brightness directly!
+/* AOD-BUG-04: Never write panel0-backlight or doze_brightness directly!
  * Keep logical shadow state and delegate hardware power/doze state to composer_vdi. */
 static int write_backlight_hw(touch_aod_ctx_t *ctx, uint32_t bri_hw, uint16_t ipc_cmd, uint64_t now_ms) {
     ctx->last_written_bri = bri_hw;

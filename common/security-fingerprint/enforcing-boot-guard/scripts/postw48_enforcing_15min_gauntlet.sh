@@ -1,6 +1,6 @@
 #!/bin/sh
 # SPDX-License-Identifier: Apache-2.0
-# Post-Wave 4.8 SELinux Enforcing 15-Min (900s) 10-Subsystem Full-HW & Container Gauntlet
+# SELinux Enforcing 15-Min (900s) 10-Subsystem Full-HW & Container Gauntlet
 # Target: /vendor/bin/postw48_enforcing_15min_gauntlet.sh (u:object_r:dijun_hw_diag_exec:s0)
 # 10 Workloads: Wi-Fi 6GHz, T800 5G/VoLTE, Camera+AI AWB, NPU v2/v3, VPU V2 R6,
 #               Mali-Hybris P3, Vibrator/Audio/DP_AUX=8, AnCo Android 17 Stealth,

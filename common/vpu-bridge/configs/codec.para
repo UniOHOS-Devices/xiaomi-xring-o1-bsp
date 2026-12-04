@@ -2,7 +2,7 @@
 # W41R5-VPU-AVC-MEDIA:
 # 1. Keep image_framework still-image JPEG/HEIF HDI disabled (prevents Huawei-only
 #    CodecHeifDecode / VPE HDI crashes & blank Gallery thumbnails on XRING O1;
-#    verified against .115 libimage_utils.z.so & Wave 3.4 / S2-VPE-ICONS-R3).
+#    verified against .115 libimage_utils.z.so & / S2-VPE-ICONS-R3).
 # 2. Enable AVCodec / HCodec video hardware decode (VC8000D H.264/HEVC/VP9 via
 #    dual-path libOMX_Core.z.so + Sidecar dijun_vpu_bridge).
 persist.multimedia.image.hardwaredecode.enabled=false

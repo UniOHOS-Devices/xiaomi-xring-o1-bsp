@@ -1,6 +1,6 @@
 **English** | [简体中文](README.zh-CN.md)
 
-# GPU OpenCL Runtime & Cross-Repository Graphics Pointers
+# GPU OpenCL Runtime & Cross-Repository Graphics Components
 
 - `opencl-runtime/` (`Apache-2.0`): `Arm Immortalis-G925` OpenCL 3.0 probe and daemon hosted in this repository.
 - Generic `TPIDR_EL0` dual-TLS `Hybris` bridge (`Apache-2.0`): [`UniOHOS/core/hybris-bridge`](https://github.com/UniOHOS/core/tree/main/hybris-bridge).

@@ -451,7 +451,7 @@ static void init_mock(struct mock_driver_state *drv, struct mock_env *env,
 {
     memset(drv, 0, sizeof(*drv));
     pthread_mutex_init(&drv->mu, NULL);
-    drv->sta6g_bw = MT6639_MAX_BW_320_1MHZ; /* Start from Wave 4.2 buggy value 5! */
+    drv->sta6g_bw = MT6639_MAX_BW_320_1MHZ; /* Start from the reference baseline buggy value 5! */
     drv->sta5g_bw = MT6639_MAX_BW_160MHZ;
     drv->power_save_cfg = 3;
     drv->twt_requester = 1;

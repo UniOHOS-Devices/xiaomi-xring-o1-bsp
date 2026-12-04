@@ -1,6 +1,6 @@
 /* SPDX-License-Identifier: Apache-2.0 */
 /*
- * Wave 4.9B Track 1 Comprehensive Host Unit Test Suite (Normal / ASan+UBSan+LSan / TSan):
+ * Track 1 Comprehensive Host Unit Test Suite (Normal / ASan+UBSan+LSan / TSan):
  *   - AOD-BUG-01..08:
  *       1) dijun_aod_renderer.c pure-black 0x00000000 (<0.8% OPR), 16-step Lissajous shift,
  *          and (720, 2502) r=92px Goodix ultrasonic ring (<= +-2px micro-jitter, zero HBM spot)

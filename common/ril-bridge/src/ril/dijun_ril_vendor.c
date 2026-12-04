@@ -1388,7 +1388,7 @@ static void dispatch_wire_message(const struct dijun_sc_hdr40 *hdr, const uint8_
                 (const uint8_t *)&sel_mode,
                 sizeof(sel_mode));
         } else if (base.hril_error == HRIL_ERR_INVALID_PARAMETER && g_report.OnNetworkReport) {
-            /* Backward-compatible degradation when talking to Wave 3.4 bridge */
+            /* Backward-compatible degradation when talking to bridge */
             int32_t sel_mode = 0;
             g_report.OnNetworkReport(
                 slot,
